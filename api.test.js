@@ -5,7 +5,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -20,6 +20,8 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook} = {}) {
     else if (path === 'rpc/pd_move_leadership_slot' && move) response = move(body);
     else if (path === 'rpc/pd_save_leadership_chief' && saveChief) response = saveChief(body);
     else if (path === 'pd_handbook_sections' && options.method === 'PATCH' && saveHandbook) response = saveHandbook(u,body,options.headers);
+    else if (path === 'pd_portal_leadership' && options.method === 'PATCH' && saveLeadership) response = saveLeadership(u,body);
+    else if (path === 'pd_portal_admin_events' && options.method === 'POST' && saveLeadership) response = null;
     else if (path === 'ws_profiles') response = [];
     else if (path === 'pd_access') response = [{ department: 'LSPD', role: 'editor' }];
     else if (path === 'pd_punishments' && options.method === 'POST') {
@@ -172,5 +174,25 @@ test('handbook writes require an administrator and sanitize formatting before ve
     assert.match(sanitized,/<iframe src="https:\/\/www\.youtube\.com\/embed\/1"/);
     assert.doesNotMatch(sanitized,/position:fixed|onerror|onclick|javascript:|<script|example\.org\/embed/);
     assert.equal((await api(base,route,'PUT',body,TOKEN))[0],409);
+  },{},database);
+});
+
+
+test('both special unit directors can be edited by administrators', async () => {
+  const fields = {nickname:'Director_Test',avatar_url:'',vk_url:'https://vk.com/id42',
+    forum_url:'https://forum.gta-samp.ru/',gender:'male'};
+  const database = fakeDatabase({role:'admin',saveLeadership:(url,record) => {
+    assert.equal(record.updated_by,'tester');
+    return [{...record,slot:url.searchParams.get('slot').slice(3)}];
+  }});
+  await withApp(async base => {
+    for (const slot of ['swat_director','fbi_hrt_director']) {
+      const path = '/api/portal/admin/leadership/' + slot;
+      assert.equal((await api(base,path,'PUT',fields))[0],401);
+      const [status,data] = await api(base,path,'PUT',fields,TOKEN);
+      assert.equal(status,200);
+      assert.equal(data.item.slot,slot);
+      assert.equal(data.item.nickname,fields.nickname);
+    }
   },{},database);
 });

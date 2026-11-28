@@ -5,7 +5,7 @@ import { cleanHandbookHtml, handbookSlug, handbookBodyLimit } from './handbook-h
 
 const LOGIN = /^[a-z0-9_.-]{3,32}$/i;
 const DEPTS = new Set(['LSPD','SFPD','LVPD']);
-const SLOTS = new Set(['responsible','curator_lspd','curator_sfpd','curator_lvpd','minister','leader_lspd','leader_sfpd','leader_lvpd','swat_deputy','swat_commander','swat_deputy_2']);
+const SLOTS = new Set(['responsible','curator_lspd','curator_sfpd','curator_lvpd','minister','leader_lspd','leader_sfpd','leader_lvpd','swat_deputy','swat_commander','swat_deputy_2','swat_director','fbi_hrt_director']);
 const avatarBase = 'https://pbwgvyhchpzmgqjyqxzv.supabase.co/storage/v1/object/public/ws-avatars/';
 function clean(value,max, HttpError) {
   if (typeof value !== 'string' || value.length>max) throw new HttpError(400,'Неверное значение поля');
