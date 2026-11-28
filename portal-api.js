@@ -96,7 +96,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   if(!path.startsWith(prefixes))throw new HttpError(404,'Раздел не найден');
   const user=await admin();
   if(req.method==='PUT'&&path==='/api/portal/admin/binder'){
-    const body=await bodyJson(req,48000);
+    const body=await bodyJson(req,80000);
     const {background_color:color,links,version}=body;
     if(typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color)||!Array.isArray(links)||
        links.length>12||!Number.isInteger(version)||version<1||version>=2147483647)
@@ -107,7 +107,18 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
       const label=clean(item?.label,80,HttpError);
       const url=httpsUrl(item?.url,1500,HttpError);
       if(!label||!url||url.length>1500)throw new HttpError(400,'Укажите подпись и HTTPS-ссылку для каждого варианта');
-      return {label,url};
+      const link={label,url};
+      if(item.background_color!==undefined){
+        if(typeof item.background_color!=='string'||!/^#[0-9a-f]{6}$/i.test(item.background_color))
+          throw new HttpError(400,'Укажите корректный цвет варианта');
+        link.background_color=item.background_color.toLowerCase();
+      }
+      if(item.tutorial_url!==undefined){
+        const tutorial=httpsUrl(item.tutorial_url,1500,HttpError);
+        if(tutorial.length>1500)throw new HttpError(400,'Ссылка на обучение слишком длинная');
+        link.tutorial_url=tutorial;
+      }
+      return link;
     });
     const fields='background_color,background_url,links,version';
     const query=new URLSearchParams({id:'eq.1',version:'eq.'+version,select:fields});
