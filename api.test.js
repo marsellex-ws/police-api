@@ -202,7 +202,7 @@ test('both special unit directors can be edited by administrators', async () => 
 test('homepage binder settings require admin, validate links and use optimistic versions', async () => {
   const route = '/api/portal/admin/binder';
   const settings = {background_color:'#1b4F9D',background_url:'https://example.org/cover.png',
-    links:[{label:'  Биндер  ',url:'https://example.org/binder.zip'}],version:1};
+    links:[{label:'  Биндер  ',url:'https://example.org/binder.zip',background_color:'#A5B6C7',tutorial_url:'https://example.org/tutorial'}],version:1};
   await withApp(async base => {
     assert.equal((await api(base,route,'PUT',settings))[0],401);
     assert.equal((await api(base,route,'PUT',settings,TOKEN))[0],403);
@@ -219,11 +219,15 @@ test('homepage binder settings require admin, validate links and use optimistic 
     assert.equal((await api(base,route,'PUT',{...settings,links:[{label:'Invalid',url:'javascript:alert(1)'}]},TOKEN))[0],400);
     assert.equal((await api(base,route,'PUT',{...settings,background_url:'https://user:pass@example.org/'},TOKEN))[0],400);
     assert.equal((await api(base,route,'PUT',{...settings,background_color:'transparent'},TOKEN))[0],400);
+    assert.equal((await api(base,route,'PUT',{...settings,links:[{...settings.links[0],background_color:'url(bad)'}]},TOKEN))[0],400);
+    assert.equal((await api(base,route,'PUT',{...settings,links:[{...settings.links[0],tutorial_url:'http://example.org/'}]},TOKEN))[0],400);
     const [status,body] = await api(base,route,'PUT',settings,TOKEN);
     assert.equal(status,200);
     assert.equal(body.settings.background_color,'#1b4f9d');
-    assert.deepEqual(body.settings.links,[{label:'Биндер',url:'https://example.org/binder.zip'}]);
+    assert.deepEqual(body.settings.links,[{label:'Биндер',url:'https://example.org/binder.zip',background_color:'#a5b6c7',tutorial_url:'https://example.org/tutorial'}]);
     assert.equal(body.settings.version,2);
     assert.equal((await api(base,route,'PUT',settings,TOKEN))[0],409);
+    const [legacyStatus] = await api(base,route,'PUT',{...settings,version:2,links:[{label:'Старая запись',url:'https://example.org/'}]},TOKEN);
+    assert.equal(legacyStatus,200);
   },{},database);
 });
