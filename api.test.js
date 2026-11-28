@@ -5,7 +5,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -22,6 +22,7 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeade
     else if (path === 'pd_handbook_sections' && options.method === 'PATCH' && saveHandbook) response = saveHandbook(u,body,options.headers);
     else if (path === 'pd_portal_leadership' && options.method === 'PATCH' && saveLeadership) response = saveLeadership(u,body);
     else if (path === 'pd_portal_admin_events' && options.method === 'POST' && saveLeadership) response = null;
+    else if (path === 'pd_homepage_binder' && options.method === 'PATCH' && saveBinder) response = saveBinder(u,body,options.headers);
     else if (path === 'ws_profiles') response = [];
     else if (path === 'pd_access') response = [{ department: 'LSPD', role: 'editor' }];
     else if (path === 'pd_punishments' && options.method === 'POST') {
@@ -194,5 +195,35 @@ test('both special unit directors can be edited by administrators', async () => 
       assert.equal(data.item.slot,slot);
       assert.equal(data.item.nickname,fields.nickname);
     }
+  },{},database);
+});
+
+
+test('homepage binder settings require admin, validate links and use optimistic versions', async () => {
+  const route = '/api/portal/admin/binder';
+  const settings = {background_color:'#1b4F9D',background_url:'https://example.org/cover.png',
+    links:[{label:'  Биндер  ',url:'https://example.org/binder.zip'}],version:1};
+  await withApp(async base => {
+    assert.equal((await api(base,route,'PUT',settings))[0],401);
+    assert.equal((await api(base,route,'PUT',settings,TOKEN))[0],403);
+  });
+  let current = 1;
+  const database = fakeDatabase({role:'admin',saveBinder:(url,body,headers) => {
+    assert.equal(url.searchParams.get('id'),'eq.1');
+    assert.equal(headers.Prefer,'return=representation');
+    if (url.searchParams.get('version') !== 'eq.'+current) return [];
+    current = body.version;
+    return [body];
+  }});
+  await withApp(async base => {
+    assert.equal((await api(base,route,'PUT',{...settings,links:[{label:'Invalid',url:'javascript:alert(1)'}]},TOKEN))[0],400);
+    assert.equal((await api(base,route,'PUT',{...settings,background_url:'https://user:pass@example.org/'},TOKEN))[0],400);
+    assert.equal((await api(base,route,'PUT',{...settings,background_color:'transparent'},TOKEN))[0],400);
+    const [status,body] = await api(base,route,'PUT',settings,TOKEN);
+    assert.equal(status,200);
+    assert.equal(body.settings.background_color,'#1b4f9d');
+    assert.deepEqual(body.settings.links,[{label:'Биндер',url:'https://example.org/binder.zip'}]);
+    assert.equal(body.settings.version,2);
+    assert.equal((await api(base,route,'PUT',settings,TOKEN))[0],409);
   },{},database);
 });

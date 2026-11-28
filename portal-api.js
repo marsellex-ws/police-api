@@ -95,6 +95,28 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   }
   if(!path.startsWith(prefixes))throw new HttpError(404,'Раздел не найден');
   const user=await admin();
+  if(req.method==='PUT'&&path==='/api/portal/admin/binder'){
+    const body=await bodyJson(req,48000);
+    const {background_color:color,links,version}=body;
+    if(typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color)||!Array.isArray(links)||
+       links.length>12||!Number.isInteger(version)||version<1||version>=2147483647)
+      throw new HttpError(400,'Проверьте цвет, список ссылок и версию настроек');
+    const background_url=httpsUrl(body.background_url,700,HttpError);
+    if(background_url.length>700)throw new HttpError(400,'Ссылка на фон слишком длинная');
+    const items=links.map(item=>{
+      const label=clean(item?.label,80,HttpError);
+      const url=httpsUrl(item?.url,1500,HttpError);
+      if(!label||!url||url.length>1500)throw new HttpError(400,'Укажите подпись и HTTPS-ссылку для каждого варианта');
+      return {label,url};
+    });
+    const fields='background_color,background_url,links,version';
+    const query=new URLSearchParams({id:'eq.1',version:'eq.'+version,select:fields});
+    const [settings]=await supabase('PATCH','pd_homepage_binder?'+query,{
+      background_color:color.toLowerCase(),background_url,links:items,version:version+1
+    },{prefer:'return=representation'});
+    if(!settings)throw new HttpError(409,'Настройки уже изменились. Загрузите актуальную версию.');
+    send(res,200,{ok:true,settings});return true;
+  }
   const handbookPath='/api/portal/admin/handbook/';
   if(req.method==='PUT'&&path.startsWith(handbookPath)){
     const slug=path.slice(handbookPath.length);
