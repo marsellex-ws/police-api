@@ -19,9 +19,43 @@ function httpsUrl(value,max,HttpError){
   if(u.protocol!=='https:'||u.username||u.password||!u.hostname)throw new HttpError(400,'Укажите корректную HTTPS-ссылку');
   return u.href;
 }
-const NEWS_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const NEWS_COLUMNS = 'id,category,category_color,title,image_url,body,mirror_to_vk,version,created_at';
 const HOME_TILES=new Set(['registry','exams','thefts','handbook','news','leadership','chiefs','employees','quests','bonuses']);
+function personnelDate(value,HttpError){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith('0000-'))
+    throw new HttpError(400,'Укажите корректную дату');
+  const timestamp=Date.parse(value+'T00:00:00Z');
+  if(!Number.isFinite(timestamp)||new Date(timestamp).toISOString().slice(0,10)!==value)
+    throw new HttpError(400,'Укажите корректную дату');
+  return value;
+}
+function personnelDetails(input,HttpError){
+  const department=input.department;
+  const division=clean(input.division,32,HttpError);
+  const nickname=clean(input.nickname,60,HttpError);
+  const account_number=clean(input.account_number,16,HttpError);
+  const {rank}=input;
+  if(!DEPTS.has(department)||!division||!nickname||/[\[\]\u0000-\u001f]/.test(division+nickname)||
+     !/^[1-9][0-9]{0,15}$/.test(account_number)||!Number.isInteger(rank)||rank<1||rank>10)
+    throw new HttpError(400,'Проверьте департамент, отдел, ник, номер аккаунта и звание');
+
+  if(!Array.isArray(input.promotions)||input.promotions.length>10)
+    throw new HttpError(400,'Проверьте историю повышений');
+  const seen=new Set();
+  const promotions=input.promotions.map(entry=>{
+    if(!Number.isInteger(entry?.rank)||entry.rank<1||entry.rank>10||seen.has(entry.rank))
+      throw new HttpError(400,'Проверьте звание в истории повышений');
+    seen.add(entry.rank);
+    const screenshot=httpsUrl(entry.screenshot,1500,HttpError);
+    if(!screenshot||screenshot.length>1500)throw new HttpError(400,'Укажите ссылку на скриншот повышения');
+    return {rank:entry.rank,date:personnelDate(entry.date,HttpError),screenshot};
+  }).sort((a,b)=>a.rank-b.rank);
+
+  return {department,division,nickname,account_number,rank,promotions,
+    birth_date:input.birth_date==null||input.birth_date===''?null:personnelDate(input.birth_date,HttpError),
+    phone:clean(input.phone??'',40,HttpError),contact:clean(input.contact??'',300,HttpError)};
+}
 function newsColor(value,HttpError){
   if(typeof value!=='string'||!/^#[0-9a-f]{6}$/i.test(value))
     throw new HttpError(400,'Укажите цвет фона типа новости');
@@ -120,6 +154,28 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   }
   if(!path.startsWith(prefixes))throw new HttpError(404,'Раздел не найден');
   const user=await admin();
+  if(path==='/api/portal/admin/personnel-files'&&['POST','PUT','PATCH'].includes(req.method)){
+    const input=await bodyJson(req,22000);
+    const {id,version}=input;
+    if(typeof id!=='string'||!UUID.test(id))throw new HttpError(400,'Неверный номер записи');
+    const create=req.method==='POST';
+    const archive=req.method==='PATCH';
+    const query=new URLSearchParams();
+    if(!create){
+      if(!Number.isInteger(version)||version<1||version>=2147483647)throw new HttpError(400,'Неверная версия дела');
+      query.set('id','eq.'+id);
+      query.set('archived_at','is.null');
+      query.set('version','eq.'+version);
+    }
+    const now=new Date().toISOString();
+    const item=archive?{archived_at:now}:personnelDetails(input,HttpError);
+    const [saved]=await supabase(create?'POST':'PATCH','pd_personnel_files?'+query,{
+      ...item,...(create?{id}:{updated_at:now,version:version+1})
+    },{prefer:'return=representation',conflictMessage:'Для этого номера аккаунта уже есть активное дело'});
+    if(!saved)throw new HttpError(409,'Дело уже изменилось или отправлено в архив. Обновите список.');
+    res.setHeader('Cache-Control','no-store');
+    send(res,create?201:200,{ok:true,item:saved});return true;
+  }
   const panelPath='/api/portal/admin/homepage-panel';
   const newsPath='/api/portal/admin/news';
   async function rememberNewsAsset(kind,value,color=null){
@@ -191,7 +247,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   if(path===newsPath&&['POST','PUT','DELETE'].includes(req.method)){
     const input=await bodyJson(req,130000);
     const {id,version}=input;
-    if(typeof id!=='string'||!NEWS_ID.test(id))throw new HttpError(400,'Неверный идентификатор новости');
+    if(typeof id!=='string'||!UUID.test(id))throw new HttpError(400,'Неверный идентификатор новости');
 
     const create=req.method==='POST';
     const query=new URLSearchParams({select:NEWS_COLUMNS});
