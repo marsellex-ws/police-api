@@ -1,5 +1,6 @@
 // Police Department portal / staff administration. All mutations require an authenticated admin/developer.
 import { randomBytes } from 'node:crypto';
+import sharp from 'sharp';
 import { handleQuestsRequest } from './quests-api.js';
 import { cleanHandbookHtml, handbookSlug, handbookBodyLimit } from './handbook-html.js';
 
@@ -17,6 +18,23 @@ function httpsUrl(value,max,HttpError){
   let u;try{u=new URL(url)}catch{throw new HttpError(400,'Укажите корректную HTTPS-ссылку')}
   if(u.protocol!=='https:'||u.username||u.password||!u.hostname)throw new HttpError(400,'Укажите корректную HTTPS-ссылку');
   return u.href;
+}
+const HOME_TILES=new Set(['registry','exams','thefts','handbook','news','leadership','chiefs','employees','quests','bonuses']);
+function homepageUrl(value,max,HttpError){
+  const url=httpsUrl(value??'',max,HttpError);
+  if(url.length>max)throw new HttpError(400,'Ссылка слишком длинная');
+  return url;
+}
+function homepageButtonFields(item,HttpError){
+  const label=clean(item?.label,80,HttpError);
+  const color=item?.background_color;
+  if(!label||typeof color!=='string'||!/^#[a-f0-9]{6}$/i.test(color))
+    throw new HttpError(400,'Укажите подпись и цвет кнопки');
+  return {
+    label,background_color:color.toLowerCase(),
+    image_url:homepageUrl(item.image_url,700,HttpError),
+    background_url:homepageUrl(item.background_url,700,HttpError)
+  };
 }
 function vkUrl(v,HttpError){
   const s=httpsUrl(v,250,HttpError);if(!s)return '';
@@ -95,6 +113,55 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   }
   if(!path.startsWith(prefixes))throw new HttpError(404,'Раздел не найден');
   const user=await admin();
+  const panelPath='/api/portal/admin/homepage-panel';
+  if(req.method==='POST'&&path===panelPath+'/image'){
+    const {base64}=await bodyJson(req,2850000);
+    if(typeof base64!=='string'||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))
+      throw new HttpError(400,'Повреждённый файл');
+    const bytes=Buffer.from(base64,'base64');
+    if(bytes.length>2*1024*1024)throw new HttpError(413,'Максимальный размер картинки — 2 МБ');
+    let image;
+    try {
+      const picture=sharp(bytes,{limitInputPixels:16000000});
+      const {format}=await picture.metadata();
+      if(!['jpeg','png','webp'].includes(format)) throw Error('Unsupported format');
+      image=await picture.rotate().resize({width:640,height:320,fit:'inside',withoutEnlargement:true}).webp({quality:86}).toBuffer();
+    } catch {
+      throw new HttpError(400,'Выберите изображение PNG, JPG или WebP');
+    }
+    const image_url=await storageUpload('homepage-panel/'+randomBytes(12).toString('hex')+'.webp',image,'image/webp');
+    send(res,200,{ok:true,image_url});return true;
+  }
+  if(req.method==='PUT'&&path===panelPath){
+    const {buttons,tile_order,version}=await bodyJson(req,620000);
+    if(!Array.isArray(buttons)||buttons.length>8||!Number.isInteger(version)||version<1||version>=2147483647||
+       !Array.isArray(tile_order)||tile_order.length!==HOME_TILES.size||new Set(tile_order).size!==HOME_TILES.size||
+       !tile_order.every(key=>HOME_TILES.has(key)))throw new HttpError(400,'Проверьте кнопки и порядок плиток');
+    const normalized=buttons.map(button=>{
+      const base=homepageButtonFields(button,HttpError);
+      if(button.type==='link'){
+        const url=homepageUrl(button.url,1500,HttpError);
+        if(!url)throw new HttpError(400,'Укажите ссылку кнопки');
+        return {...base,type:'link',url};
+      }
+      if(button.type!=='list'||!Array.isArray(button.links)||button.links.length<1||button.links.length>12)
+        throw new HttpError(400,'Добавьте ссылки в список');
+      const links=button.links.map(item=>{
+        const fields=homepageButtonFields(item,HttpError);
+        const url=homepageUrl(item.url,1500,HttpError);
+        if(!url)throw new HttpError(400,'Укажите ссылку в списке');
+        return {...fields,url,tutorial_url:homepageUrl(item.tutorial_url,1500,HttpError)};
+      });
+      return {...base,type:'list',links};
+    });
+    const select='buttons,tile_order,version';
+    const query=new URLSearchParams({id:'eq.1',version:'eq.'+version,select});
+    const [settings]=await supabase('PATCH','pd_homepage_binder?'+query,{
+      buttons:normalized,tile_order,version:version+1
+    },{prefer:'return=representation'});
+    if(!settings)throw new HttpError(409,'Настройки уже изменились. Загрузите сохранённое.');
+    send(res,200,{ok:true,settings});return true;
+  }
   if(req.method==='PUT'&&path==='/api/portal/admin/binder'){
     const body=await bodyJson(req,80000);
     const {background_color:color,links,version}=body;
