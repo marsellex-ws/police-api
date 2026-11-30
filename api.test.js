@@ -5,10 +5,11 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
+    if (u.pathname.startsWith('/storage/v1/object/') && uploadImage) return uploadImage(u, options);
     const path = u.pathname.replace('/rest/v1/', '');
     const body = options.body ? JSON.parse(options.body) : null;
     let code = 200, response;
@@ -229,5 +230,50 @@ test('homepage binder settings require admin, validate links and use optimistic 
     assert.equal((await api(base,route,'PUT',settings,TOKEN))[0],409);
     const [legacyStatus] = await api(base,route,'PUT',{...settings,version:2,links:[{label:'Старая запись',url:'https://example.org/'}]},TOKEN);
     assert.equal(legacyStatus,200);
+  },{},database);
+});
+
+test('homepage panel validates types, image uploads and order before saving', async () => {
+  const route = '/api/portal/admin/homepage-panel';
+  const tile_order = ['bonuses','registry','exams','thefts','handbook','news','leadership','chiefs','employees','quests'];
+  const link = {label:'Биндер', url:'https://example.org/binder.zip', background_color:'#1775AB'};
+  const settings = {version:4, tile_order, buttons:[
+    {...link, type:'link'},
+    {type:'list', label:'Другие ссылки', background_color:'#008080', links:[link]}
+  ]};
+  await withApp(async base => {
+    assert.equal((await api(base,route,'PUT',settings))[0],401);
+    assert.equal((await api(base,route+'/image','POST',{base64:'test'},TOKEN))[0],403);
+  });
+  const database = fakeDatabase({
+    role:'admin',
+    saveBinder:(url,body)=>{
+      if (url.searchParams.get('version') !== 'eq.4') return [];
+      return [body];
+    },
+    uploadImage:(url, options)=>{
+      assert.match(url.pathname,/^\/storage\/v1\/object\/ws-avatars\/homepage-panel\/[a-f0-9]{24}\.webp$/);
+      assert.equal(options.headers['Content-Type'],'image/webp');
+      assert.equal(options.body.toString('ascii',8,12),'WEBP');
+      return new Response('{}');
+    }
+  });
+  await withApp(async base => {
+    assert.equal((await api(base,route,'PUT',{...settings,tile_order:tile_order.map(()=>tile_order[0])},TOKEN))[0],400);
+    assert.equal((await api(base,route,'PUT',{...settings,buttons:[{...link,type:'list',links:[]}]},TOKEN))[0],400);
+    assert.equal((await api(base,route,'PUT',{...settings,buttons:[{...link,type:'link',image_url:'javascript:alert(1)'}]},TOKEN))[0],400);
+    const [status, reply] = await api(base,route,'PUT',settings,TOKEN);
+    assert.equal(status,200);
+    assert.equal(reply.settings.version,5);
+    assert.deepEqual(reply.settings.tile_order,tile_order);
+    assert.equal(reply.settings.buttons[0].background_color,'#1775ab');
+    assert.equal(reply.settings.buttons[1].links[0].url,link.url);
+    assert.equal((await api(base,route,'PUT',{...settings,version:3},TOKEN))[0],409);
+
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPioAAAAASUVORK5CYII=';
+    assert.equal((await api(base,route+'/image','POST',{base64:'dGVzdA=='},TOKEN))[0],400);
+    const [imageStatus,imageReply] = await api(base,route+'/image','POST',{base64:png},TOKEN);
+    assert.equal(imageStatus,200);
+    assert.match(imageReply.image_url,/\/object\/public\/ws-avatars\/homepage-panel\//);
   },{},database);
 });
