@@ -7,7 +7,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage, saveNews, saveNewsAsset} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage, saveNews, saveNewsAsset, savePersonnel} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -27,6 +27,7 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeade
     else if (path === 'pd_portal_admin_events' && options.method === 'POST' && saveLeadership) response = null;
     else if (path === 'pd_homepage_binder' && options.method === 'PATCH' && saveBinder) response = saveBinder(u,body,options.headers);
     else if (path === 'pd_news_editor_assets' && saveNewsAsset) response = saveNewsAsset(u, options, body);
+    else if (path === 'pd_personnel_files' && savePersonnel) response = savePersonnel(u, options, body);
     else if (path === 'pd_news_posts' && saveNews) response = saveNews(u, options, body);
     else if (path === 'ws_profiles') response = [];
     else if (path === 'pd_access') response = [{ department: 'LSPD', role: 'editor' }];
@@ -397,5 +398,51 @@ test('news media validates uploads and remembers admin assets', async () => {
     assert.equal(status,502);
     assert.match(error.error,/Хранилище/);
     assert.equal(assets.length,3);
+  },{},database);
+});
+
+test('personnel files enforce administrator access, validate promotion history and archive versioned records', async () => {
+  const route = '/api/portal/admin/personnel-files';
+  const record = {
+    id:UID, department:'LSPD', division:' SWAT ', nickname:'Example_Officer', account_number:'522501',
+    birth_date:'2000-02-29', rank:8, phone:'123-456', contact:'Example#1234',
+    promotions:[{rank:8,date:'2026-11-30',screenshot:'https://example.org/promotion.webp'}]
+  };
+  await withApp(async base => {
+    assert.equal((await api(base,route,'POST',record))[0],401);
+    assert.equal((await api(base,route,'POST',record,TOKEN))[0],403);
+    assert.equal((await api(base,route,'PATCH',{id:UID,version:1},TOKEN))[0],403);
+  });
+  let current;
+  const database = fakeDatabase({role:'admin',savePersonnel:(url, options, item) => {
+    if(options.method==='POST') current={...item,id:UID,version:1};
+    else {
+      assert.equal(options.method,'PATCH');
+      assert.equal(url.searchParams.get('id'),'eq.'+UID);
+      assert.equal(url.searchParams.get('archived_at'),'is.null');
+      if(current.archived_at||url.searchParams.get('version')!=='eq.'+current.version)return [];
+      current={...current,...item};
+    }
+    return [current];
+  }});
+  await withApp(async base => {
+    assert.equal((await api(base,route,'POST',{...record,department:'OTHER'},TOKEN))[0],400);
+    assert.equal((await api(base,route,'POST',{...record,account_number:'abc'},TOKEN))[0],400);
+    assert.equal((await api(base,route,'POST',{...record,birth_date:'2025-02-29'},TOKEN))[0],400);
+    assert.equal((await api(base,route,'POST',{...record,promotions:[record.promotions[0],record.promotions[0]]},TOKEN))[0],400);
+    assert.equal((await api(base,route,'POST',{...record,promotions:[{...record.promotions[0],screenshot:'javascript:alert(1)'}]},TOKEN))[0],400);
+    const [created, initial] = await api(base,route,'POST',record,TOKEN);
+    assert.equal(created,201);
+    assert.equal(initial.item.division,'SWAT');
+    assert.equal(initial.item.version,1);
+    assert.deepEqual(initial.item.promotions,record.promotions);
+    const [updated, edited] = await api(base,route,'PUT',{...record,department:'LVPD',version:1},TOKEN);
+    assert.equal(updated,200);
+    assert.equal(edited.item.department,'LVPD');
+    assert.equal((await api(base,route,'PATCH',{id:UID,version:1},TOKEN))[0],409);
+    const [archived, result] = await api(base,route,'PATCH',{id:UID,version:2},TOKEN);
+    assert.equal(archived,200);
+    assert.ok(Date.parse(result.item.archived_at));
+    assert.equal((await api(base,route,'PUT',{...record,version:3},TOKEN))[0],409);
   },{},database);
 });
