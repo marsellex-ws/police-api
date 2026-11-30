@@ -20,8 +20,13 @@ function httpsUrl(value,max,HttpError){
   return u.href;
 }
 const NEWS_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const NEWS_COLUMNS = 'id,category,title,image_url,body,mirror_to_vk,version,created_at';
+const NEWS_COLUMNS = 'id,category,category_color,title,image_url,body,mirror_to_vk,version,created_at';
 const HOME_TILES=new Set(['registry','exams','thefts','handbook','news','leadership','chiefs','employees','quests','bonuses']);
+function newsColor(value,HttpError){
+  if(typeof value!=='string'||!/^#[0-9a-f]{6}$/i.test(value))
+    throw new HttpError(400,'Укажите цвет фона типа новости');
+  return value.toLowerCase();
+}
 function homepageUrl(value,max,HttpError){
   const url=httpsUrl(value??'',max,HttpError);
   if(url.length>max)throw new HttpError(400,'Ссылка слишком длинная');
@@ -117,25 +122,61 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   const user=await admin();
   const panelPath='/api/portal/admin/homepage-panel';
   const newsPath='/api/portal/admin/news';
+  async function rememberNewsAsset(kind,value,color=null){
+    await supabase('POST','pd_news_editor_assets?on_conflict=kind,asset_key',{
+      kind,value,color,touched_at:new Date().toISOString()
+    },{prefer:'resolution=merge-duplicates,return=minimal'});
+  }
+
+  if(req.method==='POST'&&path===newsPath+'/categories'){
+    const {name,color}=await bodyJson(req,1024);
+    const value=clean(name,32,HttpError);
+    if(!value)throw new HttpError(400,'Укажите тип новости');
+    const category={name:value,color:newsColor(color,HttpError)};
+    await rememberNewsAsset('category',category.name,category.color);
+    send(res,200,{ok:true,category});return true;
+  }
   if(req.method==='POST'&&(path===panelPath+'/image'||path===newsPath+'/image')){
     const {base64}=await bodyJson(req,2850000);
     if(typeof base64!=='string'||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))
-      throw new HttpError(400,'Повреждённый файл');
+      throw new HttpError(400,'Не удалось прочитать файл');
     const bytes=Buffer.from(base64,'base64');
-    if(bytes.length>2*1024*1024)throw new HttpError(413,'Максимальный размер картинки — 2 МБ');
+    if(!bytes.length)throw new HttpError(400,'Файл пуст или повреждён');
+    if(bytes.length>2*1024*1024)throw new HttpError(413,'Изображение после сжатия превышает 2 МБ');
     const isNews=path===newsPath+'/image';
+    const picture=sharp(bytes,{limitInputPixels:16000000});
+    let metadata;
+    try {
+      metadata=await picture.metadata();
+    } catch (error) {
+      const reason=/pixel limit/i.test(error.message)?'Изображение превышает допустимое разрешение':
+        'Файл повреждён или имеет неподдерживаемый формат';
+      throw new HttpError(400,reason);
+    }
+    if(!['jpeg','png','webp'].includes(metadata.format))
+      throw new HttpError(400,'Выберите изображение PNG, JPG или WebP');
+    const size=isNews?{width:1600,height:1600}:{width:640,height:320};
     let image;
     try {
-      const picture=sharp(bytes,{limitInputPixels:16000000});
-      const {format}=await picture.metadata();
-      if(!['jpeg','png','webp'].includes(format)) throw Error('Unsupported format');
-      const size=isNews?{width:1600,height:1600}:{width:640,height:320};
       image=await picture.rotate().resize({...size,fit:'inside',withoutEnlargement:true}).webp({quality:86}).toBuffer();
     } catch {
-      throw new HttpError(400,'Выберите изображение PNG, JPG или WebP');
+      throw new HttpError(400,'Не удалось обработать изображение. Проверьте, открывается ли файл.');
     }
     const folder=isNews?'news':'homepage-panel';
-    const image_url=await storageUpload(folder+'/'+randomBytes(12).toString('hex')+'.webp',image,'image/webp');
+    let image_url;
+    try {
+      image_url=await storageUpload(folder+'/'+randomBytes(12).toString('hex')+'.webp',image,'image/webp');
+    } catch (error) {
+      if(!isNews)throw error;
+      throw new HttpError(502,'Хранилище не приняло картинку. Повторите загрузку.');
+    }
+    if(isNews){
+      try {
+        await rememberNewsAsset('image',image_url);
+      } catch {
+        send(res,200,{ok:true,image_url,buffer_saved:false});return true;
+      }
+    }
     send(res,200,{ok:true,image_url});return true;
   }
   if(path===newsPath&&['POST','PUT','DELETE'].includes(req.method)){
@@ -159,6 +200,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
 
     const item={
       category:clean(input.category,32,HttpError),
+      ...(input.category_color===undefined?{}:{category_color:newsColor(input.category_color,HttpError)}),
       title:clean(input.title,120,HttpError),
       image_url:httpsUrl(input.image_url,1500,HttpError),
       body:clean(input.body,20000,HttpError),
