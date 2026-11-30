@@ -5,7 +5,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage, saveNews} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -24,6 +24,7 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeade
     else if (path === 'pd_portal_leadership' && options.method === 'PATCH' && saveLeadership) response = saveLeadership(u,body);
     else if (path === 'pd_portal_admin_events' && options.method === 'POST' && saveLeadership) response = null;
     else if (path === 'pd_homepage_binder' && options.method === 'PATCH' && saveBinder) response = saveBinder(u,body,options.headers);
+    else if (path === 'pd_news_posts' && saveNews) response = saveNews(u, options, body);
     else if (path === 'ws_profiles') response = [];
     else if (path === 'pd_access') response = [{ department: 'LSPD', role: 'editor' }];
     else if (path === 'pd_punishments' && options.method === 'POST') {
@@ -275,5 +276,50 @@ test('homepage panel validates types, image uploads and order before saving', as
     const [imageStatus,imageReply] = await api(base,route+'/image','POST',{base64:png},TOKEN);
     assert.equal(imageStatus,200);
     assert.match(imageReply.image_url,/\/object\/public\/ws-avatars\/homepage-panel\//);
+  },{},database);
+});
+
+test('news writes require admin and protect edits with a version', async () => {
+  const route = '/api/portal/admin/news';
+  const post = {
+    id:UID, category:' Новости ', title:'Заголовок', body:'Первый абзац.\n\nВторой абзац.',
+    image_url:'https://example.org/cover.webp', mirror_to_vk:true
+  };
+  await withApp(async base => {
+    assert.equal((await api(base,route,'POST',post))[0],401);
+    assert.equal((await api(base,route,'PUT',post,TOKEN))[0],403);
+    assert.equal((await api(base,route+'/image','POST',{base64:'dGVzdA=='},TOKEN))[0],403);
+  });
+
+  let current;
+  const database = fakeDatabase({role:'admin',saveNews:(url, options, item) => {
+    if(options.method==='POST'){
+      assert.equal(url.searchParams.get('on_conflict'),'id');
+      assert.match(options.headers.Prefer,/resolution=ignore-duplicates/);
+      if(current)return [];
+      current={...item,version:1};
+    }else{
+      assert.equal(options.method,'PATCH');
+      assert.equal(url.searchParams.get('id'),'eq.'+UID);
+      if(url.searchParams.get('version')!=='eq.'+current.version)return [];
+      current={...current,...item};
+    }
+    return [current];
+  }});
+  await withApp(async base => {
+    assert.equal((await api(base,route,'POST',{...post,image_url:'javascript:alert(1)'},TOKEN))[0],400);
+    assert.equal((await api(base,route,'POST',{...post,mirror_to_vk:'true'},TOKEN))[0],400);
+    const [created, initial] = await api(base,route,'POST',post,TOKEN);
+    assert.equal(created,201);
+    assert.equal(initial.item.category,'Новости');
+    assert.equal(initial.item.body,post.body);
+    assert.equal(initial.item.mirror_to_vk,true);
+    assert.equal((await api(base,route,'POST',post,TOKEN))[0],409);
+    const [updated, edited] = await api(base,route,'PUT',{...post,title:'Новый заголовок',mirror_to_vk:false,version:1},TOKEN);
+    assert.equal(updated,200);
+    assert.equal(edited.item.version,2);
+    assert.equal(edited.item.title,'Новый заголовок');
+    assert.equal(edited.item.mirror_to_vk,false);
+    assert.equal((await api(base,route,'PUT',{...post,version:1},TOKEN))[0],409);
   },{},database);
 });

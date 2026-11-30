@@ -19,6 +19,8 @@ function httpsUrl(value,max,HttpError){
   if(u.protocol!=='https:'||u.username||u.password||!u.hostname)throw new HttpError(400,'Укажите корректную HTTPS-ссылку');
   return u.href;
 }
+const NEWS_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const NEWS_COLUMNS = 'id,category,title,image_url,body,mirror_to_vk,version,created_at';
 const HOME_TILES=new Set(['registry','exams','thefts','handbook','news','leadership','chiefs','employees','quests','bonuses']);
 function homepageUrl(value,max,HttpError){
   const url=httpsUrl(value??'',max,HttpError);
@@ -114,23 +116,58 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   if(!path.startsWith(prefixes))throw new HttpError(404,'Раздел не найден');
   const user=await admin();
   const panelPath='/api/portal/admin/homepage-panel';
-  if(req.method==='POST'&&path===panelPath+'/image'){
+  const newsPath='/api/portal/admin/news';
+  if(req.method==='POST'&&(path===panelPath+'/image'||path===newsPath+'/image')){
     const {base64}=await bodyJson(req,2850000);
     if(typeof base64!=='string'||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))
       throw new HttpError(400,'Повреждённый файл');
     const bytes=Buffer.from(base64,'base64');
     if(bytes.length>2*1024*1024)throw new HttpError(413,'Максимальный размер картинки — 2 МБ');
+    const isNews=path===newsPath+'/image';
     let image;
     try {
       const picture=sharp(bytes,{limitInputPixels:16000000});
       const {format}=await picture.metadata();
       if(!['jpeg','png','webp'].includes(format)) throw Error('Unsupported format');
-      image=await picture.rotate().resize({width:640,height:320,fit:'inside',withoutEnlargement:true}).webp({quality:86}).toBuffer();
+      const size=isNews?{width:1600,height:1600}:{width:640,height:320};
+      image=await picture.rotate().resize({...size,fit:'inside',withoutEnlargement:true}).webp({quality:86}).toBuffer();
     } catch {
       throw new HttpError(400,'Выберите изображение PNG, JPG или WebP');
     }
-    const image_url=await storageUpload('homepage-panel/'+randomBytes(12).toString('hex')+'.webp',image,'image/webp');
+    const folder=isNews?'news':'homepage-panel';
+    const image_url=await storageUpload(folder+'/'+randomBytes(12).toString('hex')+'.webp',image,'image/webp');
     send(res,200,{ok:true,image_url});return true;
+  }
+  if(path===newsPath&&(req.method==='POST'||req.method==='PUT')){
+    const input=await bodyJson(req,130000);
+    const item={
+      category:clean(input.category,32,HttpError),
+      title:clean(input.title,120,HttpError),
+      image_url:httpsUrl(input.image_url,1500,HttpError),
+      body:clean(input.body,20000,HttpError),
+      mirror_to_vk:input.mirror_to_vk
+    };
+    if(!item.category||!item.title||!item.image_url||item.image_url.length>1500||!item.body||
+       typeof item.mirror_to_vk!=='boolean')throw new HttpError(400,'Заполните поля новости');
+    if(typeof input.id!=='string'||!NEWS_ID.test(input.id))throw new HttpError(400,'Неверный идентификатор новости');
+
+    const create=req.method==='POST';
+    const query=new URLSearchParams({select:NEWS_COLUMNS});
+    let rows;
+    if(create){
+      query.set('on_conflict','id');
+      rows=await supabase('POST','pd_news_posts?'+query,{...item,id:input.id},
+        {prefer:'return=representation,resolution=ignore-duplicates'});
+      if(!rows.length)throw new HttpError(409,'Новость уже опубликована. Обновите список.');
+    }else{
+      const {version}=input;
+      if(!Number.isInteger(version)||version<1||version>=2147483647)throw new HttpError(400,'Неверная версия новости');
+      query.set('id','eq.'+input.id);
+      query.set('version','eq.'+version);
+      rows=await supabase('PATCH','pd_news_posts?'+query,{...item,version:version+1},{prefer:'return=representation'});
+      if(!rows.length)throw new HttpError(409,'Новость изменилась. Обновите список.');
+    }
+    send(res,create?201:200,{ok:true,item:rows[0]});return true;
   }
   if(req.method==='PUT'&&path===panelPath){
     const {buttons,tile_order,version}=await bodyJson(req,620000);
