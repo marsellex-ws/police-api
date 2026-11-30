@@ -58,13 +58,13 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
     return raw ? JSON.parse(raw) : null;
   }
 
-  async function storageUpload(path, bytes, contentType) {
+  async function storageUpload(path, bytes, contentType, bucket = 'ws-avatars') {
     const {url,key}=requiredEnv(env);
-    const response=await fetchImpl(`${url}/storage/v1/object/ws-avatars/${path}`,{
+    const response=await fetchImpl(`${url}/storage/v1/object/${bucket}/${path}`,{
       method:'POST',headers:{apikey:key,'Content-Type':contentType,'x-upsert':'false','cache-control':'3600'},body:bytes,signal:AbortSignal.timeout(15000)
     });
     if(!response.ok){console.error('Storage upload failed',response.status);throw new HttpError(502,'Не удалось загрузить аватарку')}
-    return `${url}/storage/v1/object/public/ws-avatars/${path}`;
+    return `${url}/storage/v1/object/public/${bucket}/${path}`;
   }
   const rpc = (name, args) => supabase('POST', `rpc/${name}`, args);
 
@@ -227,7 +227,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (await handleExamRequest({ req, res, url, supabase, identity, bodyJson, send, HttpError })) return;
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, homepage_quick_panel: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, handbook_important: true } });
+        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, homepage_quick_panel: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, handbook_important: true } });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/auth/register') {

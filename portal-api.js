@@ -140,9 +140,10 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const {base64}=await bodyJson(req,2850000);
     if(typeof base64!=='string'||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))
       throw new HttpError(400,'Не удалось прочитать файл');
+    const maxBytes=2*1024*1024;
     const bytes=Buffer.from(base64,'base64');
     if(!bytes.length)throw new HttpError(400,'Файл пуст или повреждён');
-    if(bytes.length>2*1024*1024)throw new HttpError(413,'Изображение после сжатия превышает 2 МБ');
+    if(bytes.length>maxBytes)throw new HttpError(413,'Изображение после сжатия превышает 2 МБ');
     const isNews=path===newsPath+'/image';
     const picture=sharp(bytes,{limitInputPixels:16000000});
     let metadata;
@@ -158,14 +159,22 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const size=isNews?{width:1600,height:1600}:{width:640,height:320};
     let image;
     try {
-      image=await picture.rotate().resize({...size,fit:'inside',withoutEnlargement:true}).webp({quality:86}).toBuffer();
+      const encode=(dimensions,options)=>picture.clone().rotate()
+        .resize({...dimensions,fit:'inside',withoutEnlargement:true}).webp(options).toBuffer();
+      image=await encode(size,{quality:86});
+      if(isNews&&image.length>maxBytes)
+        image=await encode(size,{quality:70,alphaQuality:75});
+      if(isNews&&image.length>maxBytes)
+        image=await encode({width:1100,height:1100},{quality:70,alphaQuality:75});
     } catch {
       throw new HttpError(400,'Не удалось обработать изображение. Проверьте, открывается ли файл.');
     }
-    const folder=isNews?'news':'homepage-panel';
+    if(isNews&&image.length>maxBytes)throw new HttpError(413,'Изображение после обработки превышает 2 МБ');
+    const filename=randomBytes(12).toString('hex')+'.webp';
     let image_url;
     try {
-      image_url=await storageUpload(folder+'/'+randomBytes(12).toString('hex')+'.webp',image,'image/webp');
+      image_url=isNews?await storageUpload(filename,image,'image/webp','pd-news-covers'):
+        await storageUpload('homepage-panel/'+filename,image,'image/webp');
     } catch (error) {
       if(!isNews)throw error;
       throw new HttpError(502,'Хранилище не приняло картинку. Повторите загрузку.');
