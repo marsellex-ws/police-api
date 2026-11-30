@@ -248,16 +248,18 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const body=await bodyJson(req,handbookBodyLimit*2+2048);
     const title=clean(body.title,120,HttpError);
     if(!title||typeof body.body_html!=='string'||Buffer.byteLength(body.body_html)>handbookBodyLimit||
+       (body.is_important!==undefined&&typeof body.is_important!=='boolean')||
        !Number.isInteger(body.version)||body.version<1||body.version>=2147483647)
       throw new HttpError(400,'Проверьте заголовок, содержимое и версию раздела');
     const bodyHtml=cleanHandbookHtml(body.body_html);
     if(!bodyHtml||Buffer.byteLength(bodyHtml)>handbookBodyLimit)
       throw new HttpError(400,'Раздел пуст или превышает допустимый размер');
     const query=new URLSearchParams({
-      slug:'eq.'+slug,version:'eq.'+body.version,select:'slug,title,body_html,version'
+      slug:'eq.'+slug,version:'eq.'+body.version,select:'slug,title,body_html,version,is_important'
     });
     const updated=await supabase('PATCH','pd_handbook_sections?'+query,{
-      title,body_html:bodyHtml,version:body.version+1,updated_at:new Date().toISOString()
+      title,body_html:bodyHtml,version:body.version+1,updated_at:new Date().toISOString(),
+      ...(body.is_important===undefined?{}:{is_important:body.is_important})
     },{prefer:'return=representation'});
     if(!updated?.length)throw new HttpError(409,'Раздел уже изменился. Скопируйте свои правки и загрузите актуальную версию.');
     res.setHeader('Cache-Control','no-store');

@@ -167,16 +167,24 @@ test('handbook writes require an administrator and sanitize formatting before ve
   }});
   await withApp(async base => {
     assert.equal((await api(base,route,'PUT',{...body,version:0},TOKEN))[0],400);
+    assert.equal((await api(base,route,'PUT',{...body,is_important:'true'},TOKEN))[0],400);
     assert.equal((await api(base,route,'PUT',{...body,body_html:'<script>1</script>'},TOKEN))[0],400);
     const [status,data] = await api(base,route,'PUT',body,TOKEN);
     assert.equal(status,200);
     assert.equal(data.section.version,2);
+    assert.equal(Object.hasOwn(data.section,'is_important'),false);
     const sanitized = data.section.body_html;
     assert.match(sanitized,/<details><summary>Скрытый текст<\/summary><h3>Глава<\/h3>/);
     assert.match(sanitized,/<p style="text-align:center"><span class="handbook-tab">\t<\/span><strong>Пункт<\/strong><a href="#ak"/);
     assert.match(sanitized,/<iframe src="https:\/\/www\.youtube\.com\/embed\/1"/);
     assert.doesNotMatch(sanitized,/position:fixed|onerror|onclick|javascript:|<script|example\.org\/embed/);
     assert.equal((await api(base,route,'PUT',body,TOKEN))[0],409);
+    const [pinStatus,pinned] = await api(base,route,'PUT',{...body,version:2,is_important:true},TOKEN);
+    assert.equal(pinStatus,200);
+    assert.equal(pinned.section.is_important,true);
+    const [unpinStatus,unpinned] = await api(base,route,'PUT',{...body,version:3,is_important:false},TOKEN);
+    assert.equal(unpinStatus,200);
+    assert.equal(unpinned.section.is_important,false);
   },{},database);
 });
 
