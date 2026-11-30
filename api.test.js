@@ -5,7 +5,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage, saveNews} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage, saveNews, saveNewsAsset} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -24,6 +24,7 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeade
     else if (path === 'pd_portal_leadership' && options.method === 'PATCH' && saveLeadership) response = saveLeadership(u,body);
     else if (path === 'pd_portal_admin_events' && options.method === 'POST' && saveLeadership) response = null;
     else if (path === 'pd_homepage_binder' && options.method === 'PATCH' && saveBinder) response = saveBinder(u,body,options.headers);
+    else if (path === 'pd_news_editor_assets' && saveNewsAsset) response = saveNewsAsset(u, options, body);
     else if (path === 'pd_news_posts' && saveNews) response = saveNews(u, options, body);
     else if (path === 'ws_profiles') response = [];
     else if (path === 'pd_access') response = [{ department: 'LSPD', role: 'editor' }];
@@ -331,11 +332,13 @@ test('news writes require admin and protect edits and deletes with a version', a
     assert.equal(initial.item.body,post.body);
     assert.equal(initial.item.mirror_to_vk,true);
     assert.equal((await api(base,route,'POST',post,TOKEN))[0],409);
-    const [updated, edited] = await api(base,route,'PUT',{...post,title:'Новый заголовок',mirror_to_vk:false,version:1},TOKEN);
+    assert.equal((await api(base,route,'PUT',{...post,category_color:'url(bad)',version:1},TOKEN))[0],400);
+    const [updated, edited] = await api(base,route,'PUT',{...post,title:'Новый заголовок',category_color:'#12AB34',mirror_to_vk:false,version:1},TOKEN);
     assert.equal(updated,200);
     assert.equal(edited.item.version,2);
     assert.equal(edited.item.title,'Новый заголовок');
     assert.equal(edited.item.mirror_to_vk,false);
+    assert.equal(edited.item.category_color,'#12ab34');
     assert.equal((await api(base,route,'PUT',{...post,version:1},TOKEN))[0],409);
     assert.equal((await api(base,route,'DELETE',{id:'invalid',version:2},TOKEN))[0],400);
     assert.equal((await api(base,route,'DELETE',{id:UID},TOKEN))[0],400);
@@ -343,5 +346,46 @@ test('news writes require admin and protect edits and deletes with a version', a
     assert.deepEqual(await api(base,route,'DELETE',{id:UID,version:2},TOKEN),[200,{ok:true}]);
     assert.equal(current,undefined);
     assert.equal((await api(base,route,'DELETE',{id:UID,version:2},TOKEN))[0],409);
+  },{},database);
+});
+
+test('news media validates uploads and remembers admin assets', async () => {
+  const route = '/api/portal/admin/news';
+  const assets = [];
+  let storageAvailable = true;
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPioAAAAASUVORK5CYII=';
+  const database = fakeDatabase({
+    role:'admin',
+    uploadImage:(url, options)=>{
+      assert.match(url.pathname,/\/news\/[a-f0-9]+\.webp$/);
+      assert.equal(options.headers['Content-Type'],'image/webp');
+      return new Response('{}',{status:storageAvailable?200:502});
+    },
+    saveNewsAsset:(url, options, asset)=>{
+      assert.equal(url.searchParams.get('on_conflict'),'kind,asset_key');
+      assert.match(options.headers.Prefer,/resolution=merge-duplicates/);
+      assets.push(asset);
+      return null;
+    }
+  });
+  await withApp(async base => {
+    assert.equal((await api(base,route+'/categories','POST',{name:'Тест',color:'#113355'}))[0],401);
+    const [corrupt, failure] = await api(base,route+'/image','POST',{base64:'dGVzdA=='},TOKEN);
+    assert.equal(corrupt,400);
+    assert.match(failure.error,/повреждён/);
+    const [uploaded, image] = await api(base,route+'/image','POST',{base64:png},TOKEN);
+    assert.equal(uploaded,200);
+    assert.equal(assets[0].kind,'image');
+    assert.equal(assets[0].value,image.image_url);
+    const [saved, reply] = await api(base,route+'/categories','POST',{name:' Объявление ',color:'#DDEEFF'},TOKEN);
+    assert.equal(saved,200);
+    assert.deepEqual(reply.category,{name:'Объявление',color:'#ddeeff'});
+    assert.equal(assets[1].kind,'category');
+    assert.equal(assets[1].color,'#ddeeff');
+    storageAvailable=false;
+    const [status, error] = await api(base,route+'/image','POST',{base64:png},TOKEN);
+    assert.equal(status,502);
+    assert.match(error.error,/Хранилище/);
+    assert.equal(assets.length,2);
   },{},database);
 });
