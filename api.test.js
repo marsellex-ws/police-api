@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import {randomBytes} from 'node:crypto';
+import sharp from 'sharp';
 import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
@@ -353,12 +355,15 @@ test('news media validates uploads and remembers admin assets', async () => {
   const route = '/api/portal/admin/news';
   const assets = [];
   let storageAvailable = true;
+  const uploadedSizes = [];
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPioAAAAASUVORK5CYII=';
   const database = fakeDatabase({
     role:'admin',
     uploadImage:(url, options)=>{
-      assert.match(url.pathname,/\/news\/[a-f0-9]+\.webp$/);
+      assert.match(url.pathname,/\/object\/pd-news-covers\/[a-f0-9]+\.webp$/);
       assert.equal(options.headers['Content-Type'],'image/webp');
+      assert.ok(options.body.length <= 2 * 1024 * 1024);
+      uploadedSizes.push(options.body.length);
       return new Response('{}',{status:storageAvailable?200:502});
     },
     saveNewsAsset:(url, options, asset)=>{
@@ -375,6 +380,7 @@ test('news media validates uploads and remembers admin assets', async () => {
     assert.match(failure.error,/повреждён/);
     const [uploaded, image] = await api(base,route+'/image','POST',{base64:png},TOKEN);
     assert.equal(uploaded,200);
+    assert.match(image.image_url,/\/object\/public\/pd-news-covers\//);
     assert.equal(assets[0].kind,'image');
     assert.equal(assets[0].value,image.image_url);
     const [saved, reply] = await api(base,route+'/categories','POST',{name:' Объявление ',color:'#DDEEFF'},TOKEN);
@@ -382,10 +388,14 @@ test('news media validates uploads and remembers admin assets', async () => {
     assert.deepEqual(reply.category,{name:'Объявление',color:'#ddeeff'});
     assert.equal(assets[1].kind,'category');
     assert.equal(assets[1].color,'#ddeeff');
+    const cover=await sharp(randomBytes(1000*1000*3),{raw:{width:1000,height:1000,channels:3}})
+      .webp({quality:85}).toBuffer();
+    assert.equal((await api(base,route+'/image','POST',{base64:cover.toString('base64')},TOKEN))[0],200);
+    assert.ok(uploadedSizes[1] > 300 * 1024);
     storageAvailable=false;
     const [status, error] = await api(base,route+'/image','POST',{base64:png},TOKEN);
     assert.equal(status,502);
     assert.match(error.error,/Хранилище/);
-    assert.equal(assets.length,2);
+    assert.equal(assets.length,3);
   },{},database);
 });
