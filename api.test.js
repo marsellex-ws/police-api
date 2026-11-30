@@ -279,7 +279,7 @@ test('homepage panel validates types, image uploads and order before saving', as
   },{},database);
 });
 
-test('news writes require admin and protect edits with a version', async () => {
+test('news writes require admin and protect edits and deletes with a version', async () => {
   const route = '/api/portal/admin/news';
   const post = {
     id:UID, category:' Новости ', title:'Заголовок', body:'Первый абзац.\n\nВторой абзац.',
@@ -288,6 +288,8 @@ test('news writes require admin and protect edits with a version', async () => {
   await withApp(async base => {
     assert.equal((await api(base,route,'POST',post))[0],401);
     assert.equal((await api(base,route,'PUT',post,TOKEN))[0],403);
+    assert.equal((await api(base,route,'DELETE',{id:UID,version:1}))[0],401);
+    assert.equal((await api(base,route,'DELETE',{id:UID,version:1},TOKEN))[0],403);
     assert.equal((await api(base,route+'/image','POST',{base64:'dGVzdA=='},TOKEN))[0],403);
   });
 
@@ -299,9 +301,15 @@ test('news writes require admin and protect edits with a version', async () => {
       if(current)return [];
       current={...item,version:1};
     }else{
-      assert.equal(options.method,'PATCH');
       assert.equal(url.searchParams.get('id'),'eq.'+UID);
-      if(url.searchParams.get('version')!=='eq.'+current.version)return [];
+      if(!current||url.searchParams.get('version')!=='eq.'+current.version)return [];
+      if(options.method==='DELETE'){
+        assert.equal(url.searchParams.get('select'),'id');
+        assert.equal(options.headers.Prefer,'return=representation');
+        current=undefined;
+        return [{id:UID}];
+      }
+      assert.equal(options.method,'PATCH');
       current={...current,...item};
     }
     return [current];
@@ -321,5 +329,11 @@ test('news writes require admin and protect edits with a version', async () => {
     assert.equal(edited.item.title,'Новый заголовок');
     assert.equal(edited.item.mirror_to_vk,false);
     assert.equal((await api(base,route,'PUT',{...post,version:1},TOKEN))[0],409);
+    assert.equal((await api(base,route,'DELETE',{id:'invalid',version:2},TOKEN))[0],400);
+    assert.equal((await api(base,route,'DELETE',{id:UID},TOKEN))[0],400);
+    assert.equal((await api(base,route,'DELETE',{id:UID,version:1},TOKEN))[0],409);
+    assert.deepEqual(await api(base,route,'DELETE',{id:UID,version:2},TOKEN),[200,{ok:true}]);
+    assert.equal(current,undefined);
+    assert.equal((await api(base,route,'DELETE',{id:UID,version:2},TOKEN))[0],409);
   },{},database);
 });

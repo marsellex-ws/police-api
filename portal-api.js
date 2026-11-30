@@ -138,8 +138,25 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const image_url=await storageUpload(folder+'/'+randomBytes(12).toString('hex')+'.webp',image,'image/webp');
     send(res,200,{ok:true,image_url});return true;
   }
-  if(path===newsPath&&(req.method==='POST'||req.method==='PUT')){
+  if(path===newsPath&&['POST','PUT','DELETE'].includes(req.method)){
     const input=await bodyJson(req,130000);
+    const {id,version}=input;
+    if(typeof id!=='string'||!NEWS_ID.test(id))throw new HttpError(400,'Неверный идентификатор новости');
+
+    const create=req.method==='POST';
+    const query=new URLSearchParams({select:NEWS_COLUMNS});
+    if(!create){
+      if(!Number.isInteger(version)||version<1||version>=2147483647)throw new HttpError(400,'Неверная версия новости');
+      query.set('id','eq.'+id);
+      query.set('version','eq.'+version);
+    }
+    if(req.method==='DELETE'){
+      query.set('select','id');
+      const deleted=await supabase('DELETE','pd_news_posts?'+query,undefined,{prefer:'return=representation'});
+      if(!deleted.length)throw new HttpError(409,'Новость уже удалена или изменилась. Обновите список.');
+      send(res,200,{ok:true});return true;
+    }
+
     const item={
       category:clean(input.category,32,HttpError),
       title:clean(input.title,120,HttpError),
@@ -149,21 +166,13 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     };
     if(!item.category||!item.title||!item.image_url||item.image_url.length>1500||!item.body||
        typeof item.mirror_to_vk!=='boolean')throw new HttpError(400,'Заполните поля новости');
-    if(typeof input.id!=='string'||!NEWS_ID.test(input.id))throw new HttpError(400,'Неверный идентификатор новости');
-
-    const create=req.method==='POST';
-    const query=new URLSearchParams({select:NEWS_COLUMNS});
     let rows;
     if(create){
       query.set('on_conflict','id');
-      rows=await supabase('POST','pd_news_posts?'+query,{...item,id:input.id},
+      rows=await supabase('POST','pd_news_posts?'+query,{...item,id},
         {prefer:'return=representation,resolution=ignore-duplicates'});
       if(!rows.length)throw new HttpError(409,'Новость уже опубликована. Обновите список.');
     }else{
-      const {version}=input;
-      if(!Number.isInteger(version)||version<1||version>=2147483647)throw new HttpError(400,'Неверная версия новости');
-      query.set('id','eq.'+input.id);
-      query.set('version','eq.'+version);
       rows=await supabase('PATCH','pd_news_posts?'+query,{...item,version:version+1},{prefer:'return=representation'});
       if(!rows.length)throw new HttpError(409,'Новость изменилась. Обновите список.');
     }
