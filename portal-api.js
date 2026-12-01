@@ -1,3 +1,4 @@
+import {uploadPortalImage} from './portal-image.js';
 import {handleBonusRequest} from './bonus-api.js';
 // Police Department portal / staff administration. All mutations require an authenticated admin/developer.
 import { createHash, randomBytes } from 'node:crypto';
@@ -22,6 +23,7 @@ function httpsUrl(value,max,HttpError){
 }
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const NEWS_COLUMNS = 'id,category,category_color,title,image_url,body,mirror_to_vk,version,created_at';
+const MINISTER_SLOTS=new Set(['leader_lspd','leader_sfpd','leader_lvpd','swat_commander']);
 const HOME_TILES=new Set(['registry','exams','thefts','handbook','news','leadership','chiefs','employees','quests','bonuses']);
 function personnelDate(value,HttpError){
   if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith('0000-'))
@@ -109,7 +111,7 @@ function sumAo(rows,from,to){
 export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bodyJson,send,HttpError,tokenFrom,limitLogin,storageUpload,theftLeaderboard,forumAvatar }){
   const path=url.pathname;
   if(!path.startsWith('/api/portal/'))return false;
-  if(await handleBonusRequest({req,res,url,identity,rpc,supabase,bodyJson,send,HttpError}))return true;
+  if(await handleBonusRequest({req,res,url,identity,rpc,supabase,bodyJson,send,HttpError,storageUpload}))return true;
   if(await handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}))return true;
   const profilePath='/api/portal/profile/';
   if(path.startsWith(profilePath)&&['POST','PUT'].includes(req.method)){
@@ -118,6 +120,16 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const sessionHash=()=>createHash('sha256').update(tokenFrom(req)).digest('hex');
     const ignoreDuplicates={prefer:'resolution=ignore-duplicates,return=minimal'};
     res.setHeader('Cache-Control','no-store, private');
+
+    if(action==='cover'){
+      const cover_url=req.method==='POST'
+        ? await uploadPortalImage({req,bodyJson,HttpError,storageUpload,folder:'profile',size:{width:1800,height:1200}})
+        : homepageUrl((await bodyJson(req,2500)).cover_url,1500,HttpError);
+      await supabase('POST','pd_portal_user_links?on_conflict=login',
+        {login:user.login,cover_url,updated_by:user.login,updated_at:new Date().toISOString()},
+        {prefer:'resolution=merge-duplicates,return=minimal'});
+      send(res,200,{ok:true,cover_url});return true;
+    }
 
     if(req.method==='PUT'&&action==='vk'){
       const {vk_url}=await bodyJson(req,512);
@@ -206,12 +218,13 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   const user=await identity(req);
   const minister=user.role==='minister';
   const ministerAllowed=(req.method==='PUT'&&(
-    /^\/api\/portal\/admin\/(handbook\/[^/]+|leadership\/[a-z_]+|chiefs\/(LSPD|SFPD|LVPD)\/activity)$/.test(path)
-  ))||(req.method==='POST'&&/^\/api\/portal\/admin\/leadership\/(order|avatar|forum-avatar)$/.test(path));
+    /^\/api\/portal\/admin\/(handbook\/[^/]+|leadership\/[a-z_]+|chiefs\/(LSPD|SFPD|LVPD)\/activity|homepage-panel\/binder)$/.test(path)
+  ))||(req.method==='POST'&&/^\/api\/portal\/admin\/(leadership\/(avatar|forum-avatar)|homepage-panel\/image)$/.test(path));
   if(!['admin','developer'].includes(user.role)&&!(minister&&ministerAllowed))
     throw new HttpError(403,'Недостаточно прав');
   async function checkLeadership(slots,nickname=null){
     if(!minister)return;
+    if(slots.some(slot=>!MINISTER_SLOTS.has(slot)))throw new HttpError(403,'Карточка недоступна министру');
     const locked=await rpc('pd_minister_locked_slots',{p_nickname:nickname});
     if(!Array.isArray(locked?.slots)||locked.protected_name||slots.some(slot=>locked.slots.includes(slot)))
       throw new HttpError(403,'Карточки администраторов доступны только администрации');
@@ -346,12 +359,8 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     }
     send(res,create?201:200,{ok:true,item:rows[0]});return true;
   }
-  if(req.method==='PUT'&&path===panelPath){
-    const {buttons,tile_order,version}=await bodyJson(req,620000);
-    if(!Array.isArray(buttons)||buttons.length>8||!Number.isInteger(version)||version<1||version>=2147483647||
-       !Array.isArray(tile_order)||tile_order.length!==HOME_TILES.size||new Set(tile_order).size!==HOME_TILES.size||
-       !tile_order.every(key=>HOME_TILES.has(key)))throw new HttpError(400,'Проверьте кнопки и порядок плиток');
-    const normalized=buttons.map(button=>{
+  function normalizeHomepageButtons(buttons){
+    return buttons.map(button=>{
       const base=homepageButtonFields(button,HttpError);
       if(button.type==='link'){
         const url=homepageUrl(button.url,1500,HttpError);
@@ -371,10 +380,44 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
       });
       return {...base,type:'list',links};
     });
-    const select='buttons,tile_order,version';
+  }
+  if(req.method==='PUT'&&path===panelPath+'/binder'){
+    const {button,version}=await bodyJson(req,85000);
+    if(button?.type!=='list'||!Number.isInteger(version)||version<1||version>=2147483647)
+      throw new HttpError(400,'Проверьте настройки биндера');
+    const [binder]=normalizeHomepageButtons([{...button,label:'Скачать биндер'}]);
+    const [current]=await supabase('GET','pd_homepage_binder?select=buttons,version&id=eq.1&limit=1');
+    const buttons=current?.buttons||[];
+    const index=buttons.findIndex(item=>item.type==='list'&&item.label?.toLocaleLowerCase('ru').includes('биндер'));
+    if(index<0)buttons.push(binder);
+    else buttons[index]=binder;
+    const query=new URLSearchParams({id:'eq.1',version:'eq.'+version,select:'buttons,tile_order,tile_titles,version'});
+    const [settings]=await supabase('PATCH','pd_homepage_binder?'+query,{buttons,version:version+1},{prefer:'return=representation'});
+    if(!settings)throw new HttpError(409,'Настройки уже изменились. Загрузите сохранённое.');
+    send(res,200,{ok:true,settings});return true;
+  }
+  if(req.method==='PUT'&&path===panelPath){
+    const {buttons,tile_order,version,tile_titles}=await bodyJson(req,620000);
+    if(!Array.isArray(buttons)||buttons.length>8||!Number.isInteger(version)||version<1||version>=2147483647||
+       !Array.isArray(tile_order)||tile_order.length!==HOME_TILES.size||new Set(tile_order).size!==HOME_TILES.size||
+       !tile_order.every(key=>HOME_TILES.has(key)))throw new HttpError(400,'Проверьте кнопки и порядок плиток');
+    const normalized=normalizeHomepageButtons(buttons);
+    let titles;
+    if(tile_titles!==undefined){
+      if(!tile_titles||typeof tile_titles!=='object'||Array.isArray(tile_titles)||
+        Object.keys(tile_titles).some(key=>!HOME_TILES.has(key)))
+        throw new HttpError(400,'Проверьте названия плиток');
+      titles=Object.fromEntries(Object.entries(tile_titles).map(([key,title])=>{
+        const text=clean(title,80,HttpError);
+        if(!text)throw new HttpError(400,'Введите название плитки');
+        return [key,text];
+      }));
+    }
+
+    const select='buttons,tile_order,tile_titles,version';
     const query=new URLSearchParams({id:'eq.1',version:'eq.'+version,select});
     const [settings]=await supabase('PATCH','pd_homepage_binder?'+query,{
-      buttons:normalized,tile_order,version:version+1
+      buttons:normalized,tile_order,...(titles===undefined?{}:{tile_titles:titles}),version:version+1
     },{prefer:'return=representation'});
     if(!settings)throw new HttpError(409,'Настройки уже изменились. Загрузите сохранённое.');
     send(res,200,{ok:true,settings});return true;
