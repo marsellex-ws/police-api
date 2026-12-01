@@ -1,3 +1,4 @@
+import {collectChiefNews,rotateChiefCollector} from './chief-log.js';
 import {uploadPortalImage} from './portal-image.js';
 import {handleBonusRequest} from './bonus-api.js';
 // Police Department portal / staff administration. All mutations require an authenticated admin/developer.
@@ -111,6 +112,9 @@ function sumAo(rows,from,to){
 export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bodyJson,send,HttpError,tokenFrom,limitLogin,storageUpload,theftLeaderboard,forumAvatar }){
   const path=url.pathname;
   if(!path.startsWith('/api/portal/'))return false;
+  if(req.method==='POST'&&path==='/api/portal/chiefs/collector'){
+    await collectChiefNews({req,res,rpc,bodyJson,send,HttpError});return true;
+  }
   if(await handleBonusRequest({req,res,url,identity,rpc,supabase,bodyJson,send,HttpError,storageUpload}))return true;
   if(await handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}))return true;
   const profilePath='/api/portal/profile/';
@@ -222,6 +226,9 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   ))||(req.method==='POST'&&/^\/api\/portal\/admin\/(leadership\/(avatar|forum-avatar)|homepage-panel\/image)$/.test(path));
   if(!['admin','developer'].includes(user.role)&&!(minister&&ministerAllowed))
     throw new HttpError(403,'Недостаточно прав');
+  if(req.method==='POST'&&path==='/api/portal/admin/chiefs/collector-key'){
+    await rotateChiefCollector({supabase,res,send});return true;
+  }
   async function checkLeadership(slots,nickname=null){
     if(!minister)return;
     if(slots.some(slot=>!MINISTER_SLOTS.has(slot)))throw new HttpError(403,'Карточка недоступна министру');
