@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
@@ -9,7 +8,6 @@
 #include <regex>
 #include <sstream>
 #include <string>
-#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -19,10 +17,11 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <winhttp.h>
+#include <cstdio>
+#include "tray.hpp"
 #endif
 
 namespace fs = std::filesystem;
-using namespace std::chrono_literals;
 
 std::string utf8(const std::string& line) {
 #ifdef _WIN32
@@ -143,7 +142,7 @@ std::string anchor(std::ifstream& log,std::uintmax_t offset) {
     return result.str();
 }
 
-int follow(const fs::path& path,const fs::path& folder,const std::string& key) {
+int follow(const fs::path& path,const fs::path& folder,const std::string& key,const TrayWindow& tray) {
     const auto state = folder / L"chatlog.position";
     const auto stage = folder / L"chatlog.position.tmp";
     std::uintmax_t offset = 0;
@@ -153,16 +152,18 @@ int follow(const fs::path& path,const fs::path& folder,const std::string& key) {
     bool initialized = static_cast<bool>(checkpoint >> offset >> saved >> previous);
     checkpoint.close();
     bool waiting = false;
-    for (;;) {
+    tray.report(L"Сбор полицейских госновостей запущен.");
+    while (!tray.stopping()) {
         std::error_code error;
         const auto size = fs::file_size(path,error);
         std::ifstream log(path,std::ios::binary);
         if (!log || error) {
-            if (!waiting) std::cout << "Ожидаю чатлог. Запустите SA-MP или перетащите chatlog.txt на программу.\n";
+            if (!waiting) tray.report(L"Ожидаю чатлог. Запустите SA-MP или перетащите chatlog.txt на программу.");
             waiting = true;
-            std::this_thread::sleep_for(3s);
+            tray.wait(3000);
             continue;
         }
+        if (waiting) tray.report(L"Чатлог найден. Сбор госновостей запущен.");
         waiting = false;
         const auto now = std::time(nullptr);
         bool reset = false;
@@ -191,18 +192,19 @@ int follow(const fs::path& path,const fs::path& folder,const std::string& key) {
                 rows.push_back(row);
             }
         }
+        if (tray.stopping()) break;
         if (!rows.empty()) {
             const auto status = send(batch(rows),key);
             if (status==401 || status==403) {
-                std::cerr << "Ключ сборщика недействителен. Скачайте новый в админке.\n";
+                tray.report(L"Ключ сборщика недействителен. Скачайте новый в админке.");
                 return 1;
             }
             if (status!=200) {
-                std::cerr << "Нет подтверждения от сервера (" << status << "). Повтор через 10 секунд.\n";
-                std::this_thread::sleep_for(10s);
+                tray.report(L"Нет подтверждения от сервера (" + std::to_wstring(status) + L"). Повтор через 10 секунд.");
+                tray.wait(10000);
                 continue;
             }
-            std::cout << "Отправлено строк госновостей: " << rows.size() << '\n';
+            tray.report(L"Отправлено строк госновостей: " + std::to_wstring(rows.size()));
         }
         if (reset || offset != next) {
             offset = next;
@@ -213,50 +215,62 @@ int follow(const fs::path& path,const fs::path& folder,const std::string& key) {
             output.close();
             if (output) MoveFileExW(stage.c_str(),state.c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
         }
-        if (offset>=size || rows.empty()) std::this_thread::sleep_for(2s);
+        if (offset>=size || rows.empty()) tray.wait(2000);
     }
+    return 0;
 }
 
-int wmain(int argc,wchar_t** argv) {
-    SetConsoleOutputCP(CP_UTF8);
-    if (argc==3 && std::wstring(argv[1])==L"--preview") return preview(argv[2]);
+int startupMessage(const wchar_t* text) {
+    MessageBoxW(nullptr,text,L"Сборщик АШ",MB_OK|MB_ICONINFORMATION);
+    return 1;
+}
+
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
+    int argc=0;
+    auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+    if (!argv) return startupMessage(L"Не удалось прочитать параметры запуска.");
+    const bool previewMode=argc==3 && std::wstring(argv[1])==L"--preview";
+    const auto selected=argc>1?fs::path(argv[previewMode?2:1]):fs::path{};
+    LocalFree(argv);
+    if (previewMode) {
+        const auto stdoutHandle=GetStdHandle(STD_OUTPUT_HANDLE);
+        if ((!stdoutHandle || stdoutHandle==INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS))
+            _wfreopen(L"CONOUT$",L"w",stdout);
+        SetConsoleOutputCP(CP_UTF8);
+        return preview(selected);
+    }
+
     wchar_t exe[32768];
-    const DWORD length = GetModuleFileNameW(nullptr,exe,32768);
-    const auto location = length && length<32768 ? fs::path(exe).parent_path() : fs::current_path();
-    std::ifstream credentials(location / L"chief-collector.key");
+    const DWORD length=GetModuleFileNameW(nullptr,exe,32768);
+    const auto location=length && length<32768?fs::path(exe).parent_path():fs::current_path();
+    std::ifstream credentials(location/L"chief-collector.key");
     std::string key;
     credentials >> key;
-    if (key.size()!=64 || key.find_first_not_of("0123456789abcdef")!=std::string::npos) {
-        std::cerr << "Скачайте chief-collector.key из админки и положите рядом с программой.\n";
-        std::cin.get();
-        return 1;
-    }
-    const auto documents = knownFolder(FOLDERID_Documents);
-    const auto local = knownFolder(FOLDERID_LocalAppData);
-    if (local.empty() || (argc<2 && documents.empty())) {
-        std::cerr << "Windows не вернула папку пользователя.\n";
-        return 1;
-    }
-    const auto chatlog = argc>1 ? fs::path(argv[1]) : documents / L"GTA San Andreas User Files" / L"SAMP" / L"chatlog.txt";
-    const auto folder = local / L"PoliceChiefCollector";
+    if (key.size()!=64 || key.find_first_not_of("0123456789abcdef")!=std::string::npos)
+        return startupMessage(L"Скачайте chief-collector.key из админки и положите рядом с программой.");
+
+    const auto documents=knownFolder(FOLDERID_Documents);
+    const auto local=knownFolder(FOLDERID_LocalAppData);
+    if (local.empty() || (selected.empty() && documents.empty()))
+        return startupMessage(L"Windows не вернула папку пользователя.");
+
+    const auto chatlog=selected.empty()?documents/L"GTA San Andreas User Files"/L"SAMP"/L"chatlog.txt":selected;
+    const auto folder=local/L"PoliceChiefCollector";
     std::error_code error;
     fs::create_directories(folder,error);
-    if (error) {
-        std::cerr << "Не удалось создать папку состояния.\n";
-        return 1;
-    }
-    const auto mutex = CreateMutexW(nullptr,TRUE,L"Local\\PoliceChiefCollector");
+    if (error) return startupMessage(L"Не удалось создать папку состояния.");
+
+    const auto mutex=CreateMutexW(nullptr,TRUE,L"Local\\PoliceChiefCollector");
     if (!mutex || GetLastError()==ERROR_ALREADY_EXISTS) {
-        std::cerr << "Сборщик уже запущен.\n";
         if (mutex) CloseHandle(mutex);
-        return 1;
+        return startupMessage(L"Сборщик уже запущен. Его значок находится в трее.");
     }
-    std::cout << "Сбор полицейских госновостей запущен. Не закрывайте программу во время игры.\n";
-    const auto result = follow(chatlog,folder,key);
+    TrayWindow tray;
+    const auto result=tray.run(instance,[&](const TrayWindow& window){return follow(chatlog,folder,key,window);});
     CloseHandle(mutex);
-    std::cin.get();
     return result;
 }
+
 #else
 int main(int argc,char** argv) {
     return argc==3 && std::string(argv[1])=="--preview" ? preview(argv[2]) : 1;
