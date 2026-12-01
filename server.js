@@ -51,6 +51,11 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
     });
     if (!response.ok) {
       if (response.status === 409 && opts.conflictMessage) throw new HttpError(409, opts.conflictMessage);
+      if (opts.errors) {
+        const problem = await response.json().catch(() => null);
+        const message = opts.errors[problem?.code];
+        if (typeof message === 'string') throw new HttpError(response.status,message);
+      }
       // Do not reflect Supabase internals or SQL details to browser clients.
       console.error('Supabase request failed', { method, route: path.split('?')[0], status: response.status });
       throw new HttpError(502, 'Database request failed');
@@ -67,7 +72,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
     if(!response.ok){console.error('Storage upload failed',response.status);throw new HttpError(502,'Не удалось загрузить аватарку')}
     return `${url}/storage/v1/object/public/${bucket}/${path}`;
   }
-  const rpc = (name, args) => supabase('POST', `rpc/${name}`, args);
+  const rpc = (name, args, opts) => supabase('POST', `rpc/${name}`, args, opts);
 
   async function bodyJson(req, maxBytes = 16384) {
     if (!req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
@@ -228,7 +233,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (await handleExamRequest({ req, res, url, supabase, identity, bodyJson, send, HttpError })) return;
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true } });
+        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true } });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/auth/register') {
