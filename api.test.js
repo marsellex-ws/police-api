@@ -7,7 +7,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, binderRow, uploadImage, saveNews, saveNewsAsset, savePersonnel, profileRequest, lockedSlots, saveActivity} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinderGuide, saveLeadership, saveBinder, binderRow, uploadImage, saveNews, saveNewsAsset, savePersonnel, profileRequest, lockedSlots, saveActivity} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -28,6 +28,7 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeade
       response = profileRequest(path,body);
     else if (path === 'rpc/pd_move_leadership_slot' && move) response = move(body);
     else if (path === 'rpc/pd_save_leadership_chief' && saveChief) response = saveChief(body);
+    else if (path === 'rpc/pd_save_binder_guide' && saveBinderGuide) response = saveBinderGuide(body);
     else if (path === 'pd_handbook_sections' && options.method === 'PATCH' && saveHandbook) response = saveHandbook(u,body,options.headers);
     else if (path === 'pd_portal_leadership' && options.method === 'PATCH' && saveLeadership) response = saveLeadership(u,body);
     else if (path === 'pd_portal_admin_events' && options.method === 'POST' && saveLeadership) response = null;
@@ -552,4 +553,28 @@ test('shared prize editor enforces usage rules and accepts uploaded prize images
     assert.equal(data.result.is_enabled,true);
     assert.equal((await api(base,root+'image','POST',{base64:picture.toString('base64')},TOKEN))[0],200);
   },{},database);
+});
+
+test('minister can create a binder guide with the handbook formatting rules',async()=>{
+  const path='/api/portal/admin/binder-guides/'+UID;
+  const database=fakeDatabase({role:'minister',saveBinderGuide:body=>{
+    assert.equal(body.p_id,UID);
+    assert.equal(body.p_version,0);
+    assert.equal(body.p_is_important,true);
+    assert.match(body.p_body_html,/<details>/);
+    assert.match(body.p_body_html,/class="handbook-tab"/);
+    assert.doesNotMatch(body.p_body_html,/<script|onerror/);
+    return {slug:UID,title:body.p_title,body_html:body.p_body_html,version:1,is_important:true};
+  }});
+  await withApp(async base=>{
+    const draft={title:'Установка',version:0,is_important:true,
+      body_html:'<details><summary>Шаги</summary><p><strong>Установка</strong><span class="handbook-tab">\t</span></p></details><script>alert(1)</script><img src="https://example.org/a.png" onerror="alert(1)">'};
+    assert.equal((await api(base,path,'PUT',draft))[0],401);
+    const [status,data]=await api(base,path,'PUT',draft,TOKEN);
+    assert.equal(status,200);
+    assert.equal(data.section.version,1);
+  },{},database);
+  await withApp(async base=>{
+    assert.equal((await api(base,path,'PUT',{title:'Guide',body_html:'<p>Text</p>',version:0},TOKEN))[0],403);
+  });
 });
