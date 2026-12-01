@@ -226,7 +226,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   const user=await identity(req);
   const minister=user.role==='minister';
   const ministerAllowed=(req.method==='PUT'&&(
-    /^\/api\/portal\/admin\/(handbook\/[^/]+|leadership\/[a-z_]+|chiefs\/(LSPD|SFPD|LVPD)\/activity|homepage-panel\/binder)$/.test(path)
+    /^\/api\/portal\/admin\/(handbook\/[^/]+|binder-guides\/[^/]+|leadership\/[a-z_]+|chiefs\/(LSPD|SFPD|LVPD)\/activity|homepage-panel\/binder)$/.test(path)
   ))||(req.method==='POST'&&/^\/api\/portal\/admin\/(leadership\/(avatar|forum-avatar)|homepage-panel\/image)$/.test(path));
   if(!['admin','developer'].includes(user.role)&&!(minister&&ministerAllowed))
     throw new HttpError(403,'Недостаточно прав');
@@ -389,7 +389,9 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
         if(!url)throw new HttpError(400,'Укажите ссылку в списке');
         if(item.enabled!==undefined&&typeof item.enabled!=='boolean')
           throw new HttpError(400,'Неверный статус ссылки');
-        return {...fields,url,tutorial_url:homepageUrl(item.tutorial_url,1500,HttpError),
+        if(item.id!==undefined&&(typeof item.id!=='string'||!UUID.test(item.id)))
+          throw new HttpError(400,'Некорректный идентификатор биндера');
+        return {...fields,url,...(item.id===undefined?{}:{id:item.id.toLowerCase()}),tutorial_url:homepageUrl(item.tutorial_url,1500,HttpError),
           ...(item.enabled===undefined?{}:{enabled:item.enabled})};
       });
       return {...base,type:'list',links};
@@ -448,7 +450,9 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
       const label=clean(item?.label,80,HttpError);
       const url=httpsUrl(item?.url,1500,HttpError);
       if(!label||!url||url.length>1500)throw new HttpError(400,'Укажите подпись и HTTPS-ссылку для каждого варианта');
-      const link={label,url};
+      if(item.id!==undefined&&(typeof item.id!=='string'||!UUID.test(item.id)))
+        throw new HttpError(400,'Некорректный идентификатор биндера');
+      const link={label,url,...(item.id===undefined?{}:{id:item.id.toLowerCase()})};
       if(item.background_color!==undefined){
         if(typeof item.background_color!=='string'||!/^#[0-9a-f]{6}$/i.test(item.background_color))
           throw new HttpError(400,'Укажите корректный цвет варианта');
@@ -470,18 +474,27 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     send(res,200,{ok:true,settings});return true;
   }
   const handbookPath='/api/portal/admin/handbook/';
-  if(req.method==='PUT'&&path.startsWith(handbookPath)){
-    const slug=path.slice(handbookPath.length);
-    if(!handbookSlug.test(slug))throw new HttpError(400,'Некорректный раздел справочника');
+  const binderGuidePath='/api/portal/admin/binder-guides/';
+  const binderGuide=path.startsWith(binderGuidePath);
+  if(req.method==='PUT'&&(binderGuide||path.startsWith(handbookPath))){
+    const slug=path.slice((binderGuide?binderGuidePath:handbookPath).length);
+    if(!(binderGuide?UUID:handbookSlug).test(slug))throw new HttpError(400,'Некорректный раздел');
     const body=await bodyJson(req,handbookBodyLimit*2+2048);
     const title=clean(body.title,120,HttpError);
     if(!title||typeof body.body_html!=='string'||Buffer.byteLength(body.body_html)>handbookBodyLimit||
        (body.is_important!==undefined&&typeof body.is_important!=='boolean')||
-       !Number.isInteger(body.version)||body.version<1||body.version>=2147483647)
+       !Number.isInteger(body.version)||body.version<(binderGuide?0:1)||body.version>=2147483647)
       throw new HttpError(400,'Проверьте заголовок, содержимое и версию раздела');
     const bodyHtml=cleanHandbookHtml(body.body_html);
     if(!bodyHtml||Buffer.byteLength(bodyHtml)>handbookBodyLimit)
       throw new HttpError(400,'Раздел пуст или превышает допустимый размер');
+    if(binderGuide){
+      const section=await rpc('pd_save_binder_guide',{
+        p_id:slug,p_title:title,p_body_html:bodyHtml,p_version:body.version,p_is_important:body.is_important===true
+      },{errors:{PT404:'Биндер не найден',PT409:'Инструкция уже изменилась. Скопируйте правки и загрузите актуальную версию.'}});
+      res.setHeader('Cache-Control','no-store');
+      send(res,200,{ok:true,section});return true;
+    }
     const query=new URLSearchParams({
       slug:'eq.'+slug,version:'eq.'+body.version,select:'slug,title,body_html,version,is_important'
     });
