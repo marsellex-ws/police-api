@@ -1,5 +1,5 @@
 // Police Department portal / staff administration. All mutations require an authenticated admin/developer.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import sharp from 'sharp';
 import { handleQuestsRequest } from './quests-api.js';
 import { cleanHandbookHtml, handbookSlug, handbookBodyLimit } from './handbook-html.js';
@@ -77,6 +77,11 @@ function homepageButtonFields(item,HttpError){
     background_url:homepageUrl(item.background_url,700,HttpError)
   };
 }
+function profileVkUrl(value,HttpError){
+  if(typeof value!=='string'||!/^https:\/\/vk\.ru\/id[1-9]\d{0,19}$/.test(value))
+    throw new HttpError(400,'Укажите VK в формате https://vk.ru/id123456');
+  return value;
+}
 function vkUrl(v,HttpError){
   const s=httpsUrl(v,250,HttpError);if(!s)return '';
   const u=new URL(s);
@@ -100,15 +105,58 @@ function sumAo(rows,from,to){
   return records.length?records.reduce((sum,x)=>sum+Number(x.ao||0),0):null;
 }
 
-export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bodyJson,send,HttpError,storageUpload,theftLeaderboard,forumAvatar }){
+export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bodyJson,send,HttpError,tokenFrom,limitLogin,storageUpload,theftLeaderboard,forumAvatar }){
   const path=url.pathname;
   if(!path.startsWith('/api/portal/'))return false;
   if(await handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}))return true;
-  const admin = async () => {
-    const u=await identity(req);
-    if(!['admin','developer'].includes(u.role))throw new HttpError(403,'Недостаточно прав');
-    return u;
-  };
+  const profilePath='/api/portal/profile/';
+  if(path.startsWith(profilePath)&&['POST','PUT'].includes(req.method)){
+    const action=path.slice(profilePath.length);
+    const user=await identity(req);
+    const sessionHash=()=>createHash('sha256').update(tokenFrom(req)).digest('hex');
+    const ignoreDuplicates={prefer:'resolution=ignore-duplicates,return=minimal'};
+    res.setHeader('Cache-Control','no-store, private');
+
+    if(req.method==='PUT'&&action==='vk'){
+      const {vk_url}=await bodyJson(req,512);
+      const value=profileVkUrl(vk_url,HttpError);
+      await supabase('POST','pd_portal_user_links?on_conflict=login',
+        {login:user.login,vk_url:value,updated_by:user.login,updated_at:new Date().toISOString()},
+        {prefer:'resolution=merge-duplicates,return=minimal'});
+      send(res,200,{ok:true,vk_url:value});return true;
+    }
+    if(req.method==='POST'&&action==='password'){
+      limitLogin(req);
+      const {current_password}=await bodyJson(req,512);
+      if(typeof current_password!=='string'||!current_password||Buffer.byteLength(current_password)>72)
+        throw new HttpError(400,'Введите текущий пароль');
+      const replacement=randomBytes(24).toString('base64url');
+      if(await rpc('pd_self_reset_password',{
+        p_login:user.login,p_session_hash:sessionHash(),p_current:current_password,p_replacement:replacement
+      })!==true)throw new HttpError(403,'Текущий пароль неверен или сессия истекла');
+      send(res,200,{ok:true,temporary_password:replacement});return true;
+    }
+    if(req.method==='POST'&&action==='visit'){
+      const {kind}=await bodyJson(req,256);
+      if(!['site','binder'].includes(kind))throw new HttpError(400,'Неизвестный тип посещения');
+      await supabase('POST','pd_profile_visits?on_conflict=login,kind,session_hash',
+        {login:user.login,kind,session_hash:sessionHash()},ignoreDuplicates);
+      send(res,200,{ok:true});return true;
+    }
+    if(req.method==='POST'&&action==='range'){
+      const {id,prizes}=await bodyJson(req,5500);
+      if(typeof id!=='string'||!UUID.test(id)||!Array.isArray(prizes)||prizes.length<1||prizes.length>100||
+        prizes.some(prize=>typeof prize!=='string'||!UUID.test(prize)))
+        throw new HttpError(400,'Некорректный результат тира');
+      const query=new URLSearchParams({select:'id,name',id:'in.('+[...new Set(prizes)].join(',')+')'});
+      const rows=await supabase('GET','pd_range_prizes?'+query);
+      const names=new Map(rows.map(row=>[row.id,row.name]));
+      const recorded=prizes.map(prize=>names.get(prize)).filter(Boolean);
+      if(recorded.length)await supabase('POST','pd_profile_range_rounds?on_conflict=login,id',
+        {login:user.login,id,prizes:recorded},ignoreDuplicates);
+      send(res,200,{ok:true});return true;
+    }
+  }
   const prefixes='/api/portal/admin/';
   if(req.method==='GET'&&path==='/api/portal/employees/thefts'){
     try{send(res,200,await theftLeaderboard());}
@@ -153,7 +201,19 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     send(res,200,{ok:true,prizes,settings:settings?.[0]||null});return true;
   }
   if(!path.startsWith(prefixes))throw new HttpError(404,'Раздел не найден');
-  const user=await admin();
+  const user=await identity(req);
+  const minister=user.role==='minister';
+  const ministerAllowed=(req.method==='PUT'&&(
+    /^\/api\/portal\/admin\/(handbook\/[^/]+|leadership\/[a-z_]+|chiefs\/(LSPD|SFPD|LVPD)\/activity)$/.test(path)
+  ))||(req.method==='POST'&&/^\/api\/portal\/admin\/leadership\/(order|avatar|forum-avatar)$/.test(path));
+  if(!['admin','developer'].includes(user.role)&&!(minister&&ministerAllowed))
+    throw new HttpError(403,'Недостаточно прав');
+  async function checkLeadership(slots,nickname=null){
+    if(!minister)return;
+    const locked=await rpc('pd_minister_locked_slots',{p_nickname:nickname});
+    if(!Array.isArray(locked?.slots)||locked.protected_name||slots.some(slot=>locked.slots.includes(slot)))
+      throw new HttpError(403,'Карточки администраторов доступны только администрации');
+  }
   if(path==='/api/portal/admin/personnel-files'&&['POST','PUT','PATCH'].includes(req.method)){
     const input=await bodyJson(req,22000);
     const {id,version}=input;
@@ -461,6 +521,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   if(req.method==='POST'&&path==='/api/portal/admin/leadership/forum-avatar'){
     const body=await bodyJson(req,2000),slot=String(body.slot||'');
     if(!SLOTS.has(slot))throw new HttpError(400,'Неизвестная должность');
+    await checkLeadership([slot]);
     const profileUrl=clean(body.forum_url,700,HttpError);
     let result;try{result=await forumAvatar(profileUrl);}catch(error){throw new HttpError([400,404,413,415,502,504].includes(error.status)?error.status:502,error.message||'Не удалось получить аватар форума');}
     const filename=`leadership/${slot}-${randomBytes(12).toString('hex')}.jpg`;
@@ -470,6 +531,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   if(req.method==='POST'&&path==='/api/portal/admin/leadership/avatar'){
     const body=await bodyJson(req,430000);
     const slot=String(body.slot||'');if(!SLOTS.has(slot))throw new HttpError(400,'Неизвестная должность');
+    await checkLeadership([slot]);
     const mime=String(body.mime||'');if(!['image/png','image/jpeg'].includes(mime))throw new HttpError(400,'Разрешены PNG и JPG');
     const encoded=String(body.base64||'');if(!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))throw new HttpError(400,'Повреждённый файл');
     const bytes=Buffer.from(encoded,'base64');
@@ -506,6 +568,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const {slot,neighbor,version}=await bodyJson(req,2048);
     if(!SLOTS.has(slot)||!SLOTS.has(neighbor)||slot===neighbor||!Number.isSafeInteger(version)||version<1||version>2147483647)
       throw new HttpError(400,'Некорректный порядок руководства');
+    await checkLeadership([slot,neighbor]);
     const result=await rpc('pd_move_leadership_slot',{p_slot:slot,p_neighbor:neighbor,p_version:version,p_actor:user.login});
     if(result?.conflict){
       send(res,409,{...result,error:'Порядок уже изменился. Проверьте позиции и повторите.'});return true;
@@ -518,6 +581,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const slot=leadershipMatch[1];if(!SLOTS.has(slot))throw new HttpError(404,'Должность не найдена');
     const body=await bodyJson(req,3000);
     const nickname=clean(body.nickname,64,HttpError),avatar_url=httpsUrl(body.avatar_url,700,HttpError);
+    await checkLeadership([slot],nickname);
     const vk_url=vkUrl(body.vk_url,HttpError),forum_url=httpsUrl(body.forum_url||'',700,HttpError);
     const gender=body.gender;if(!['male','female'].includes(gender))throw new HttpError(400,'Неверное обращение');
     if(Object.hasOwn(body,'account_number')||Object.hasOwn(body,'appointed_on')){
@@ -542,10 +606,11 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     await supabase('POST','pd_portal_admin_events',{actor:user.login,target:slot,action:'set_leadership'});
     send(res,200,{ok:true,item:items[0]});return true;
   }
-  // Manual AO entry is available only to portal admins and developers.
+  // Manual AO entry is available to portal managers.
   const aoMatch=/^\/api\/portal\/admin\/chiefs\/(LSPD|SFPD|LVPD)\/activity$/.exec(path);
   if(req.method==='PUT'&&aoMatch){
     const department=aoMatch[1];
+    await checkLeadership(['leader_'+department.toLowerCase()]);
     const body=await bodyJson(req,2048);
     const date=String(body.date||''),ao=body.ao;
     const cal=activityCalendar();

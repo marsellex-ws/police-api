@@ -7,7 +7,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage, saveNews, saveNewsAsset, savePersonnel} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage, saveNews, saveNewsAsset, savePersonnel, profileRequest, lockedSlots, saveActivity} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -20,6 +20,12 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeade
     else if (path === 'rpc/ws_profile_logout') response = { ok: 1 };
     else if (path === 'ws_sessions') response = [{ created_at: new Date().toISOString() }];
     else if (path === 'pd_ws_roles') response = [{ role, department: 'LSPD' }];
+    else if (path === 'rpc/pd_minister_locked_slots' && lockedSlots) response = lockedSlots(body);
+    else if (path === 'pd_portal_chiefs' && saveActivity && options.method === 'GET') response = [{account_number:'522501'}];
+    else if (path === 'pd_chief_ao_daily' && saveActivity) response = saveActivity(body);
+    else if ((path === 'rpc/pd_self_reset_password' || path === 'pd_portal_user_links' ||
+              path === 'pd_profile_visits' || path === 'pd_profile_range_rounds' || path === 'pd_range_prizes') && profileRequest)
+      response = profileRequest(path,body);
     else if (path === 'rpc/pd_move_leadership_slot' && move) response = move(body);
     else if (path === 'rpc/pd_save_leadership_chief' && saveChief) response = saveChief(body);
     else if (path === 'pd_handbook_sections' && options.method === 'PATCH' && saveHandbook) response = saveHandbook(u,body,options.headers);
@@ -447,5 +453,57 @@ test('personnel files enforce administrator access, validate promotion history a
     assert.equal(archived,200);
     assert.ok(Date.parse(result.item.archived_at));
     assert.equal((await api(base,route,'PUT',{...record,version:3},TOKEN))[0],409);
+  },{},database);
+});
+
+test('minister can edit the handbook and chief activity, but cannot edit protected cards or other admin sections', async () => {
+  const root='/api/portal/admin/';
+  const activity={date:new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date()),ao:5};
+  const item={nickname:'Officer',avatar_url:'',vk_url:'',forum_url:'',gender:'male'};
+  const database=fakeDatabase({
+    role:'minister',
+    lockedSlots:({p_nickname})=>({slots:['responsible','leader_sfpd'],protected_name:p_nickname==='Admin Officer'}),
+    saveLeadership:(_url,body)=>[{...body,slot:'curator_lspd'}],
+    saveHandbook:(_url,body)=>[{...body,slug:'ak'}],
+    saveActivity:body=>[body]
+  });
+  await withApp(async base=>{
+    assert.equal((await api(base,root+'handbook/ak','PUT',{title:'АК',body_html:'<p>Текст</p>',version:1},TOKEN))[0],200);
+    assert.equal((await api(base,root+'leadership/responsible','PUT',item,TOKEN))[0],403);
+    assert.equal((await api(base,root+'leadership/curator_lspd','PUT',{...item,nickname:'Admin Officer'},TOKEN))[0],403);
+    assert.equal((await api(base,root+'leadership/curator_lspd','PUT',item,TOKEN))[0],200);
+    assert.equal((await api(base,root+'chiefs/SFPD/activity','PUT',activity,TOKEN))[0],403);
+    assert.equal((await api(base,root+'chiefs/LSPD/activity','PUT',activity,TOKEN))[0],200);
+    assert.equal((await api(base,root+'news','POST',{},TOKEN))[0],403);
+  },{},database);
+});
+
+test('self settings bind changes to the authenticated login and keep generated passwords out of database replies', async () => {
+  const root='/api/portal/profile/';
+  const calls=[];
+  const database=fakeDatabase({profileRequest:(path,body)=>{
+    calls.push({path,body});
+    if(path==='rpc/pd_self_reset_password') return body.p_current==='current';
+    if(path==='pd_range_prizes') return [{id:UID,name:'Тестовый приз'}];
+    return null;
+  }});
+  await withApp(async base=>{
+    assert.equal((await api(base,root+'vk','PUT',{vk_url:'https://vk.ru/id42'}))[0],401);
+    assert.equal((await api(base,root+'vk','PUT',{vk_url:'https://vk.com/id42'},TOKEN))[0],400);
+    assert.equal((await api(base,root+'vk','PUT',{vk_url:'https://vk.ru/id42?next=x'},TOKEN))[0],400);
+    assert.equal((await api(base,root+'vk','PUT',{login:'victim',vk_url:'https://vk.ru/id42'},TOKEN))[0],200);
+    assert.equal(calls[0].body.login,'tester');
+    assert.equal((await api(base,root+'password','POST',{current_password:'incorrect'},TOKEN))[0],403);
+    const [reset, reply]=await api(base,root+'password','POST',{login:'victim',current_password:'current'},TOKEN);
+    assert.equal(reset,200);
+    assert.match(reply.temporary_password,/^[A-Za-z0-9_-]{32}$/);
+    assert.equal(calls.at(-1).body.p_login,'tester');
+    assert.equal(calls.at(-1).body.p_replacement,reply.temporary_password);
+    assert.equal((await api(base,root+'visit','POST',{kind:'site',login:'victim'},TOKEN))[0],200);
+    assert.equal(calls.at(-1).body.login,'tester');
+    assert.notEqual(calls.at(-1).body.session_hash,TOKEN);
+    assert.equal((await api(base,root+'range','POST',{id:UID,prizes:[UID]},TOKEN))[0],200);
+    assert.deepEqual(calls.at(-1).body.prizes,['Тестовый приз']);
+    assert.equal(calls.at(-1).body.login,'tester');
   },{},database);
 });

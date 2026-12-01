@@ -39,6 +39,7 @@ async function withApp(role,run){
   if(path==='ws_sessions')body=[{created_at:new Date().toISOString()}];
   else if(path==='rpc/ws_admin_access_state')body={ok:1,login:'admin_test',nickname:'Admin_Test'};
   else if(path==='pd_ws_roles')body=[{role,department:'LSPD'}];
+  else if(path==='rpc/pd_minister_locked_slots')body={slots:['minister'],protected_name:false};
   else throw Error('Unexpected database mutation or query: '+path);
   return new Response(JSON.stringify(body));
  };
@@ -46,7 +47,7 @@ async function withApp(role,run){
  const request=async(auth=true,data={slot:'minister',forum_url:profile})=>{const r=await fetch(`http://127.0.0.1:${server.address().port}/api/portal/admin/leadership/forum-avatar`,{method:'POST',headers:{Origin:'https://police-department.ru','Content-Type':'application/json',...(auth?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(data)});return {status:r.status,data:await r.json()};};
  try{await run(request,calls);}finally{await new Promise(r=>server.close(r));}
 }
-test('only authenticated admin/developer may import, before any forum or storage access',async()=>{
+test('denied roles and locked minister slots do not access the forum or storage',async()=>{
  await withApp('admin',async(request,calls)=>{assert.equal((await request(false)).status,401);assert.equal(calls.length,0);});
  for(const role of ['user','senior','leader','minister'])await withApp(role,async(request,calls)=>{assert.equal((await request()).status,403);assert(!calls.some(x=>x.url.startsWith('https://forum.')||x.url.includes('/storage/')));});
 });
