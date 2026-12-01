@@ -7,7 +7,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, uploadImage, saveNews, saveNewsAsset, savePersonnel, profileRequest, lockedSlots, saveActivity} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeadership, saveBinder, binderRow, uploadImage, saveNews, saveNewsAsset, savePersonnel, profileRequest, lockedSlots, saveActivity} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -31,6 +31,7 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveLeade
     else if (path === 'pd_handbook_sections' && options.method === 'PATCH' && saveHandbook) response = saveHandbook(u,body,options.headers);
     else if (path === 'pd_portal_leadership' && options.method === 'PATCH' && saveLeadership) response = saveLeadership(u,body);
     else if (path === 'pd_portal_admin_events' && options.method === 'POST' && saveLeadership) response = null;
+    else if (path === 'pd_homepage_binder' && options.method === 'GET' && binderRow) response = [binderRow];
     else if (path === 'pd_homepage_binder' && options.method === 'PATCH' && saveBinder) response = saveBinder(u,body,options.headers);
     else if (path === 'pd_news_editor_assets' && saveNewsAsset) response = saveNewsAsset(u, options, body);
     else if (path === 'pd_personnel_files' && savePersonnel) response = savePersonnel(u, options, body);
@@ -456,22 +457,36 @@ test('personnel files enforce administrator access, validate promotion history a
   },{},database);
 });
 
-test('minister can edit the handbook and chief activity, but cannot edit protected cards or other admin sections', async () => {
+test('minister can edit allowed leadership slots and only the binder on the homepage', async () => {
   const root='/api/portal/admin/';
   const activity={date:new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date()),ao:5};
   const item={nickname:'Officer',avatar_url:'',vk_url:'',forum_url:'',gender:'male'};
   const database=fakeDatabase({
     role:'minister',
     lockedSlots:({p_nickname})=>({slots:['responsible','leader_sfpd'],protected_name:p_nickname==='Admin Officer'}),
-    saveLeadership:(_url,body)=>[{...body,slot:'curator_lspd'}],
+    saveLeadership:(_url,body)=>[{...body,slot:'swat_commander'}],
+    binderRow:{buttons:[{type:'link',label:'Сторонняя кнопка'}],version:2},
+    saveBinder:(url,body)=>{
+      assert.equal(url.searchParams.get('version'),'eq.2');
+      assert.deepEqual(Object.keys(body),['buttons','version']);
+      assert.deepEqual(body.buttons.map(entry=>entry.label),['Сторонняя кнопка','Скачать биндер']);
+      return [body];
+    },
     saveHandbook:(_url,body)=>[{...body,slug:'ak'}],
     saveActivity:body=>[body]
   });
   await withApp(async base=>{
     assert.equal((await api(base,root+'handbook/ak','PUT',{title:'АК',body_html:'<p>Текст</p>',version:1},TOKEN))[0],200);
     assert.equal((await api(base,root+'leadership/responsible','PUT',item,TOKEN))[0],403);
-    assert.equal((await api(base,root+'leadership/curator_lspd','PUT',{...item,nickname:'Admin Officer'},TOKEN))[0],403);
-    assert.equal((await api(base,root+'leadership/curator_lspd','PUT',item,TOKEN))[0],200);
+    for (const slot of ['curator_lspd','curator_sfpd','curator_lvpd','minister','swat_director','swat_deputy','fbi_hrt_director']) {
+      assert.equal((await api(base,root+'leadership/'+slot,'PUT',item,TOKEN))[0],403);
+    }
+    assert.equal((await api(base,root+'leadership/swat_commander','PUT',{...item,nickname:'Admin Officer'},TOKEN))[0],403);
+    assert.equal((await api(base,root+'leadership/swat_commander','PUT',item,TOKEN))[0],200);
+    assert.equal((await api(base,root+'leadership/order','POST',{},TOKEN))[0],403);
+    assert.equal((await api(base,root+'homepage-panel','PUT',{},TOKEN))[0],403);
+    const button={type:'list',background_color:'#294564',links:[{label:'Тестовый биндер',url:'https://example.org/',background_color:'#294564'}]};
+    assert.equal((await api(base,root+'homepage-panel/binder','PUT',{button,version:2,tile_titles:{registry:'Injected'}},TOKEN))[0],200);
     assert.equal((await api(base,root+'chiefs/SFPD/activity','PUT',activity,TOKEN))[0],403);
     assert.equal((await api(base,root+'chiefs/LSPD/activity','PUT',activity,TOKEN))[0],200);
     assert.equal((await api(base,root+'news','POST',{},TOKEN))[0],403);
@@ -493,6 +508,11 @@ test('self settings bind changes to the authenticated login and keep generated p
     assert.equal((await api(base,root+'vk','PUT',{vk_url:'https://vk.ru/id42?next=x'},TOKEN))[0],400);
     assert.equal((await api(base,root+'vk','PUT',{login:'victim',vk_url:'https://vk.ru/id42'},TOKEN))[0],200);
     assert.equal(calls[0].body.login,'tester');
+    assert.equal((await api(base,root+'cover','PUT',{login:'victim',cover_url:'http://example.org'},TOKEN))[0],400);
+    assert.equal((await api(base,root+'cover','PUT',{login:'victim',cover_url:'https://example.org/cover.webp'},TOKEN))[0],200);
+    assert.equal(calls.at(-1).body.login,'tester');
+    assert.equal(calls.at(-1).body.cover_url,'https://example.org/cover.webp');
+    assert.equal(Object.hasOwn(calls.at(-1).body,'vk_url'),false);
     assert.equal((await api(base,root+'password','POST',{current_password:'incorrect'},TOKEN))[0],403);
     const [reset, reply]=await api(base,root+'password','POST',{login:'victim',current_password:'current'},TOKEN);
     assert.equal(reset,200);
@@ -505,5 +525,31 @@ test('self settings bind changes to the authenticated login and keep generated p
     assert.equal((await api(base,root+'range','POST',{id:UID,prizes:[UID]},TOKEN))[0],200);
     assert.deepEqual(calls.at(-1).body.prizes,['Тестовый приз']);
     assert.equal(calls.at(-1).body.login,'tester');
+  },{},database);
+});
+
+test('shared prize editor enforces usage rules and accepts uploaded prize images', async () => {
+  const root='/api/portal/admin/bonus/';
+  const picture=await sharp({create:{width:8,height:8,channels:3,background:'#223344'}}).png().toBuffer();
+  const prize={name:'Приз',kind:'money',amount:250,tier:'easy',hp:1,armor:0,sort_order:3,is_enabled:true,uses_scratch:true,
+    case_keys:['money','legendary'],image_url:'https://example.org/art.webp'};
+  const database=fakeDatabase({
+    role:'admin',
+    profileRequest:(_path,body)=>body.map(entry=>({...entry,id:UID,version:1})),
+    uploadImage:(url,options)=>{
+      assert.match(url.pathname,/pd-portal-pictures\/prizes\/[a-f0-9]{32}\.webp$/);
+      assert.equal(options.headers['Content-Type'],'image/webp');
+      return {ok:true};
+    }
+  });
+  await withApp(async base=>{
+    assert.equal((await api(base,root+'prize','POST',prize))[0],401);
+    assert.equal((await api(base,root+'prize','POST',{...prize,kind:'item'},TOKEN))[0],400);
+    const [status,data]=await api(base,root+'prize','POST',prize,TOKEN);
+    assert.equal(status,200);
+    assert.deepEqual(data.result.case_keys,prize.case_keys);
+    assert.equal(data.result.uses_scratch,true);
+    assert.equal(data.result.is_enabled,true);
+    assert.equal((await api(base,root+'image','POST',{base64:picture.toString('base64')},TOKEN))[0],200);
   },{},database);
 });
