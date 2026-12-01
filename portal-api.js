@@ -229,10 +229,9 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const filename=randomBytes(12).toString('hex')+'.webp';
     let image_url;
     try {
-      image_url=isNews?await storageUpload(filename,image,'image/webp','pd-news-covers'):
-        await storageUpload('homepage-panel/'+filename,image,'image/webp');
-    } catch (error) {
-      if(!isNews)throw error;
+      const bucket=isNews?'pd-news-covers':'pd-binder-images';
+      image_url=await storageUpload(filename,image,'image/webp',bucket);
+    } catch {
       throw new HttpError(502,'Хранилище не приняло картинку. Повторите загрузку.');
     }
     if(isNews){
@@ -303,7 +302,10 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
         const fields=homepageButtonFields(item,HttpError);
         const url=homepageUrl(item.url,1500,HttpError);
         if(!url)throw new HttpError(400,'Укажите ссылку в списке');
-        return {...fields,url,tutorial_url:homepageUrl(item.tutorial_url,1500,HttpError)};
+        if(item.enabled!==undefined&&typeof item.enabled!=='boolean')
+          throw new HttpError(400,'Неверный статус ссылки');
+        return {...fields,url,tutorial_url:homepageUrl(item.tutorial_url,1500,HttpError),
+          ...(item.enabled===undefined?{}:{enabled:item.enabled})};
       });
       return {...base,type:'list',links};
     });

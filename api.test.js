@@ -265,7 +265,7 @@ test('homepage panel validates types, image uploads and order before saving', as
       return [body];
     },
     uploadImage:(url, options)=>{
-      assert.match(url.pathname,/^\/storage\/v1\/object\/ws-avatars\/homepage-panel\/[a-f0-9]{24}\.webp$/);
+      assert.match(url.pathname,/^\/storage\/v1\/object\/pd-binder-images\/[a-f0-9]{24}\.webp$/);
       assert.equal(options.headers['Content-Type'],'image/webp');
       assert.equal(options.body.toString('ascii',8,12),'WEBP');
       return new Response('{}');
@@ -275,7 +275,10 @@ test('homepage panel validates types, image uploads and order before saving', as
     assert.equal((await api(base,route,'PUT',{...settings,tile_order:tile_order.map(()=>tile_order[0])},TOKEN))[0],400);
     assert.equal((await api(base,route,'PUT',{...settings,buttons:[{...link,type:'list',links:[]}]},TOKEN))[0],400);
     assert.equal((await api(base,route,'PUT',{...settings,buttons:[{...link,type:'link',image_url:'javascript:alert(1)'}]},TOKEN))[0],400);
+    settings.buttons[1].links[0].enabled=false;
+    assert.equal((await api(base,route,'PUT',{...settings,buttons:[{...settings.buttons[1],links:[{...link,enabled:'false'}]}]},TOKEN))[0],400);
     const [status, reply] = await api(base,route,'PUT',settings,TOKEN);
+    assert.equal(reply.settings.buttons[1].links[0].enabled,false);
     assert.equal(status,200);
     assert.equal(reply.settings.version,5);
     assert.deepEqual(reply.settings.tile_order,tile_order);
@@ -287,7 +290,7 @@ test('homepage panel validates types, image uploads and order before saving', as
     assert.equal((await api(base,route+'/image','POST',{base64:'dGVzdA=='},TOKEN))[0],400);
     const [imageStatus,imageReply] = await api(base,route+'/image','POST',{base64:png},TOKEN);
     assert.equal(imageStatus,200);
-    assert.match(imageReply.image_url,/\/object\/public\/ws-avatars\/homepage-panel\//);
+    assert.match(imageReply.image_url,/\/object\/public\/pd-binder-images\//);
   },{},database);
 });
 
