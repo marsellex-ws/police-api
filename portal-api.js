@@ -1,3 +1,4 @@
+import {handleBonusRequest} from './bonus-api.js';
 // Police Department portal / staff administration. All mutations require an authenticated admin/developer.
 import { createHash, randomBytes } from 'node:crypto';
 import sharp from 'sharp';
@@ -108,6 +109,7 @@ function sumAo(rows,from,to){
 export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bodyJson,send,HttpError,tokenFrom,limitLogin,storageUpload,theftLeaderboard,forumAvatar }){
   const path=url.pathname;
   if(!path.startsWith('/api/portal/'))return false;
+  if(await handleBonusRequest({req,res,url,identity,rpc,supabase,bodyJson,send,HttpError}))return true;
   if(await handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}))return true;
   const profilePath='/api/portal/profile/';
   if(path.startsWith(profilePath)&&['POST','PUT'].includes(req.method)){
