@@ -230,6 +230,42 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   ))||(req.method==='POST'&&/^\/api\/portal\/admin\/(leadership\/(avatar|forum-avatar)|homepage-panel\/image)$/.test(path));
   if(!['admin','developer'].includes(user.role)&&!(minister&&ministerAllowed))
     throw new HttpError(403,'Недостаточно прав');
+  if(path==='/api/portal/admin/site-versions'&&['POST','PUT','PATCH','DELETE'].includes(req.method)){
+    const input=await bodyJson(req,26000)||{};
+    const {id,version,status}=input;
+    if(typeof id!=='string'||!UUID.test(id))throw new HttpError(400,'Некорректный номер записи');
+    const create=req.method==='POST';
+    const edit=req.method==='PUT';
+    const changeStatus=req.method==='PATCH';
+    const remove=req.method==='DELETE';
+    if(!create&&(!Number.isInteger(version)||version<1||version>=2147483647))
+      throw new HttpError(400,'Некорректная версия записи');
+    const text=create||edit?clean(input.body,4000,HttpError):undefined;
+    if((create||edit)&&!text)throw new HttpError(400,'Введите текст изменения');
+    if(changeStatus&&!['pending','review','added'].includes(status))
+      throw new HttpError(400,'Неизвестный статус записи');
+    if(create){
+      const params=new URLSearchParams({on_conflict:'id',select:'id'});
+      const rows=await supabase('POST','pd_site_versions?'+params,{id,body:text,created_by:user.login},
+        {prefer:'resolution=ignore-duplicates,return=representation'});
+      if(!rows.length){
+        const query=new URLSearchParams({id:'eq.'+id,select:'created_by,body',limit:'1'});
+        const [previous]=await supabase('GET','pd_site_versions?'+query);
+        if(previous?.created_by!==user.login||previous.body!==text)
+          throw new HttpError(409,'Запись уже существует. Обновите список.');
+      }
+    }else{
+      const query=new URLSearchParams({id:'eq.'+id,version:'eq.'+version,select:'id'});
+      const changes=remove?undefined:{
+        ...(edit?{body:text}:{status}),version:version+1,updated_at:new Date().toISOString()
+      };
+      const rows=await supabase(remove?'DELETE':'PATCH','pd_site_versions?'+query,changes,
+        {prefer:'return=representation'});
+      if(!rows.length)throw new HttpError(409,'Запись уже изменилась или удалена. Обновите список.');
+    }
+    res.setHeader('Cache-Control','no-store, private');
+    send(res,create?201:200,{ok:true});return true;
+  }
   if(req.method==='PUT'&&path==='/api/portal/admin/chiefs/vk'){
     await saveChiefVk({req,res,rpc,bodyJson,send,HttpError});return true;
   }
