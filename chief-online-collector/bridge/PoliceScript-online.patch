@@ -1,0 +1,215 @@
+--- a/PoliceScript.Native/native_runtime.cpp
++++ b/PoliceScript.Native/native_runtime.cpp
+@@ -2125,6 +2125,54 @@
+             return true;
+         }
+
++        struct ChiefDialogRequest
++        {
++            std::mutex gate;
++            std::string nickname;
++            std::string caption;
++            int playerId = -1;
++            std::chrono::steady_clock::time_point expires;
++        } chiefDialog;
++
++        bool IsChiefDialog(const std::string& text, const std::string& nickname, int id)
++        {
++            const auto marker = "[" + std::to_string(id) + "]";
++            std::string plain;
++            for (std::size_t i = 0; i < text.size(); ++i)
++            {
++                if (text[i] == '{')
++                {
++                    const auto end = text.find('}', i);
++                    if (end != std::string::npos && (end - i == 7 || end - i == 9) &&
++                        text.substr(i+1, end-i-1).find_first_not_of("0123456789abcdefABCDEF") == std::string::npos)
++                    {
++                        i = end;
++                        continue;
++                    }
++                }
++                plain += text[i];
++            }
++
++            const auto split = plain.find(marker);
++            if (split == std::string::npos || split == 0) return false;
++            const auto last = plain.find_last_not_of(" \t", split - 1);
++            return last != std::string::npos &&
++                _stricmp(NormalizePlayerName(plain.substr(0, last+1)).c_str(), nickname.c_str()) == 0;
++        }
++
++        bool CaptureChiefDialog(const char* caption, BOOL serverSide)
++        {
++            if (!serverSide || !caption) return false;
++            const std::lock_guard lock(chiefDialog.gate);
++            if (chiefDialog.playerId < 0 || std::chrono::steady_clock::now() > chiefDialog.expires) return false;
++
++            const auto text = ReadCString(reinterpret_cast<uintptr_t>(caption), 768);
++            if (!IsChiefDialog(text, chiefDialog.nickname, chiefDialog.playerId)) return false;
++            chiefDialog.caption = Cp1251ToUtf8(text);
++            chiefDialog.playerId = -1;
++            return true;
++        }
++
+         void __fastcall HookDialogShow(
+             void* self,
+             void*,
+@@ -2136,6 +2184,8 @@
+             const char* rightButton,
+             BOOL serverSide)
+         {
++            if (CaptureChiefDialog(caption, serverSide)) return;
++
+             std::string wanted;
+             bool silent = false;
+
+@@ -2384,6 +2434,63 @@
+         }
+     }
+
++    std::string ReadChiefPresence(const std::string& nickname)
++    {
++        if (nickname.size() < 2 || nickname.size() > 256 || nickname.find_first_of("\t\r\n") != std::string::npos)
++            return "ERROR";
++        uintptr_t pool = 0;
++        if (!PlayerPool(pool) || !EnsureGameWindowHook()) return "UNKNOWN";
++        const auto wanted = NormalizePlayerName(Utf8ToCp1251(nickname));
++
++        auto exact = [&](const std::string& name) {
++            return _stricmp(NormalizePlayerName(name).c_str(), wanted.c_str()) == 0;
++        };
++        std::string localName;
++        int localId = -1, ping = 0, score = 0, version = 0;
++        int playerId = -1;
++        if (ReadStatus(localName,localId,ping,score,version) && localId >= 0 && localId < kMaxPlayers &&
++            exact(Utf8ToCp1251(localName))) playerId = localId;
++        for (int id=0; id<kMaxPlayers; ++id)
++        {
++            if (id==localId) continue;
++            uint32_t remote = 0;
++            if (!SafeRead(pool + REMOTE_PLAYER[g_ver] + id*4u,remote) || !remote) continue;
++            int npc = 0;
++            if (!SafeRead(remote + REMOTE_NPC[g_ver],npc) || npc || !exact(RemoteNameCp1251(remote))) continue;
++            if (playerId>=0) return "UNKNOWN";
++            playerId=id;
++        }
++        if (playerId<0) return "OFFLINE";
++
++        int open=0, dialogId=0, selected=0;
++        if (!DialogState(open,dialogId,selected) || open || IsChatOpen() || !EnsureDialogShowHook())
++            return "UNKNOWN";
++
++        const auto expires = std::chrono::steady_clock::now()+std::chrono::milliseconds(1700);
++        {
++            const std::lock_guard lock(chiefDialog.gate);
++            chiefDialog.playerId=playerId;
++            chiefDialog.nickname=wanted;
++            chiefDialog.caption.clear();
++            chiefDialog.expires=expires;
++        }
++        if (SendChat("/и "+std::to_string(playerId)))
++        {
++            while (std::chrono::steady_clock::now()<expires)
++            {
++                {
++                    const std::lock_guard lock(chiefDialog.gate);
++                    if (!chiefDialog.caption.empty())
++                        return std::to_string(playerId) + "\t" + chiefDialog.caption;
++                }
++                Sleep(25);
++            }
++        }
++        const std::lock_guard lock(chiefDialog.gate);
++        chiefDialog.playerId=-1;
++        return "UNKNOWN";
++    }
++
+     bool SelectDialogLine(const std::string& utf8)
+     {
+         if (!EnsureSamp() || utf8.empty()) return false;
+--- a/PoliceScript.Native/native_runtime.h
++++ b/PoliceScript.Native/native_runtime.h
+@@ -54,6 +54,7 @@
+     int LocalSkin();
+     bool LocalPosition(Vec3& out);
+
++    std::string ReadChiefPresence(const std::string& nickname);
+     bool PlayerById(int id, Player& out);
+     bool FindPlayerByName(const std::string& utf8, Player& out);
+     bool ClosestPlayer(TargetMode mode, Player& out);
+--- a/PoliceScript.Native/dllmain.cpp
++++ b/PoliceScript.Native/dllmain.cpp
+@@ -2,6 +2,10 @@
+ #include <windows.h>
+ #include <string>
+ #include <sstream>
++#include <filesystem>
++#include <fstream>
++#include <ctime>
++#include <cstdlib>
+
+ namespace
+ {
+@@ -9,6 +13,37 @@
+     HANDLE g_thread = nullptr;
+     volatile LONG g_stop = 0;
+
++    void CheckChiefRequest()
++    {
++        wchar_t local[32768];
++        const auto size = GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768);
++        if (!size || size >= 32768) return;
++        const auto folder = std::filesystem::path(local)/L"PoliceChiefOnline";
++        const auto request = folder/L"request.tsv";
++        std::ifstream input(request,std::ios::binary);
++        if (!input) return;
++
++        std::string identifier;
++        std::string nickname;
++        std::getline(input,identifier);
++        std::getline(input,nickname);
++        input.close();
++        if (!DeleteFileW(request.c_str())) return;
++        if (identifier.size()<10 || identifier.size()>40 ||
++            identifier.find_first_not_of("0123456789-")!=std::string::npos) return;
++
++        const auto now=std::time(nullptr);
++        const auto generated=std::strtoll(identifier.c_str(),nullptr,10);
++        if (generated>now || generated<now-10) return;
++
++        const auto result=ps::ReadChiefPresence(nickname);
++        const auto stage=folder/L"response.tmp";
++        std::ofstream output(stage,std::ios::binary|std::ios::trunc);
++        output << identifier << '\n' << result << '\n';
++        output.close();
++        if (output) MoveFileExW(stage.c_str(),(folder/L"response.tsv").c_str(),MOVEFILE_REPLACE_EXISTING);
++    }
++
+     bool ReadLine(HANDLE pipe, std::string& out)
+     {
+         out.clear();
+@@ -16,6 +51,23 @@
+         DWORD read = 0;
+         while (out.size() < 65536)
+         {
++            if (out.empty())
++            {
++                DWORD available=0;
++                if (!PeekNamedPipe(pipe,nullptr,0,nullptr,&available,nullptr)) return false;
++                if (!available)
++                {
++                    static ULONGLONG nextCheck=0;
++                    const auto now=GetTickCount64();
++                    if (now>=nextCheck)
++                    {
++                        nextCheck=now+200;
++                        CheckChiefRequest();
++                    }
++                    Sleep(2);
++                    continue;
++                }
++            }
+             if (!ReadFile(pipe, &ch, 1, &read, nullptr) || read != 1)
+                 return false;
+             if (ch == '\n')
