@@ -9,6 +9,8 @@
 
 class TrayWindow {
 public:
+    explicit TrayWindow(std::wstring title=L"Сборщик АШ") : title_(std::move(title)) {}
+
     bool stopping() const { return wait(0); }
     bool wait(DWORD milliseconds) const { return WaitForSingleObject(stop_,milliseconds)==WAIT_OBJECT_0; }
 
@@ -36,7 +38,7 @@ public:
         cls.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
         cls.lpszClassName=L"PoliceChiefCollectorWindow";
         if (!RegisterClassW(&cls)) return startupError();
-        if (!CreateWindowExW(0,cls.lpszClassName,title,WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
+        if (!CreateWindowExW(0,cls.lpszClassName,title_.c_str(),WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
                 CW_USEDEFAULT,CW_USEDEFAULT,465,202,nullptr,nullptr,instance,this) || !status_ || !minimize_)
             return startupError();
 
@@ -65,7 +67,7 @@ public:
     }
 
 private:
-    static constexpr wchar_t title[]=L"Сборщик АШ";
+    const std::wstring title_;
     static constexpr UINT trayMessage=WM_APP+1,refreshMessage=WM_APP+2,workerFinished=WM_APP+3;
     static constexpr UINT openCommand=1,minimizeCommand=2,exitCommand=3;
     HWND window_=nullptr,status_=nullptr,minimize_=nullptr;
@@ -80,7 +82,7 @@ private:
     int startupError() const {
         if (window_) DestroyWindow(window_);
         if (stop_) CloseHandle(stop_);
-        MessageBoxW(nullptr,L"Не удалось открыть окно сборщика.",title,MB_OK|MB_ICONERROR);
+        MessageBoxW(nullptr,L"Не удалось открыть окно сборщика.",title_.c_str(),MB_OK|MB_ICONERROR);
         return 1;
     }
 
@@ -97,7 +99,7 @@ private:
         data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;
         data.uCallbackMessage=trayMessage;
         data.hIcon=icon_;
-        lstrcpynW(data.szTip,title,static_cast<int>(std::size(data.szTip)));
+        lstrcpynW(data.szTip,title_.c_str(),static_cast<int>(std::size(data.szTip)));
         iconAdded_=Shell_NotifyIconW(NIM_ADD,&data);
     }
 

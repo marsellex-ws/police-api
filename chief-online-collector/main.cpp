@@ -103,30 +103,51 @@ bool platinumChatSession(const fs::path& path) {
     return joined;
 }
 
-bool oneGameProcess() {
-    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
-    if (snapshot==INVALID_HANDLE_VALUE) return false;
+DWORD singleGameProcess() {
+    const HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if (snapshot==INVALID_HANDLE_VALUE) return 0;
     PROCESSENTRY32W entry{};
     entry.dwSize=sizeof(entry);
-    int count=0;
+    DWORD pid=0;
     if (Process32FirstW(snapshot,&entry)) do {
-        if (_wcsicmp(entry.szExeFile,L"gta_sa.exe")==0 || _wcsicmp(entry.szExeFile,L"gta-sa.exe")==0) ++count;
+        if (_wcsicmp(entry.szExeFile,L"gta_sa.exe")!=0 && _wcsicmp(entry.szExeFile,L"gta-sa.exe")!=0) continue;
+        if (pid) { pid=0; break; }
+        pid=entry.th32ProcessID;
     } while (Process32NextW(snapshot,&entry));
     CloseHandle(snapshot);
-    return count==1;
+    return pid;
 }
 
-std::string readDialog(const fs::path& folder,const std::string& nickname,const TrayWindow& tray) {
-    static unsigned requestNumber = 0;
-    const auto id = std::to_string(std::time(nullptr))+"-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(++requestNumber);
-    const auto stage = folder/L"request.tmp";
-    const auto request = folder/L"request.tsv";
+bool currentChatlog(const fs::path& path,DWORD gamePid) {
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    if (!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&file)) return false;
+    const auto game=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,gamePid);
+    if (!game) return false;
+    FILETIME started{},ended{},kernel{},user{};
+    const auto timings=GetProcessTimes(game,&started,&ended,&kernel,&user);
+    CloseHandle(game);
+    return timings && CompareFileTime(&file.ftLastWriteTime,&started)>=0 && platinumChatSession(path);
+}
+
+bool gameModuleReady(const fs::path& folder,DWORD gamePid) {
+    std::ifstream input(folder/L"samp-game.tsv",std::ios::binary);
+    DWORD seenPid=0;
+    std::time_t heartbeat=0;
+    const auto now=std::time(nullptr);
+    return (input >> seenPid >> heartbeat) && seenPid==gamePid && heartbeat<=now && heartbeat>=now-9;
+}
+
+std::string readDialog(const fs::path& folder,DWORD gamePid,const std::string& nickname,const TrayWindow& tray) {
+    static unsigned requestNumber=0;
+    const auto id=std::to_string(std::time(nullptr))+"-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(++requestNumber);
+    const auto stage=folder/L"samp-request.tmp";
+    const auto request=folder/L"samp-request.tsv";
     std::ofstream output(stage,std::ios::binary|std::ios::trunc);
-    output << id << '\n' << nickname << '\n';
+    output << id << '\n' << gamePid << '\n' << nickname << '\n';
     output.close();
     if (!output || !MoveFileExW(stage.c_str(),request.c_str(),MOVEFILE_REPLACE_EXISTING)) return {};
-    for (int attempts=0; attempts<40 && !tray.wait(100); ++attempts) {
-        std::ifstream input(folder/L"response.tsv",std::ios::binary);
+    for (int attempts=0;attempts<40 && !tray.wait(100);++attempts) {
+        std::ifstream input(folder/L"samp-response.tsv",std::ios::binary);
         std::string identifier,result;
         if (std::getline(input,identifier) && identifier==id && std::getline(input,result) && result.size()<1024)
             return result;
@@ -162,9 +183,15 @@ int follow(const std::string& key,const fs::path& folder,const fs::path& log,con
             tray.wait(8000);
             continue;
         }
-        if (!oneGameProcess() || !platinumChatSession(log)) {
-            tray.report(L"Ожидаю подключения SA-MP к Platinum.");
-            tray.wait(20000);
+        const auto gamePid=singleGameProcess();
+        if (!gamePid || !currentChatlog(log,gamePid)) {
+            tray.report(L"Ожидаю подключения SA-MP к Platinum в одном окне.");
+            tray.wait(12000);
+            continue;
+        }
+        if (!gameModuleReady(folder,gamePid)) {
+            tray.report(L"SA-MP подключён. Ожидаю модуль PoliceChiefOnline.asi.");
+            tray.wait(12000);
             continue;
         }
         const auto roster=api(key);
@@ -193,7 +220,8 @@ int follow(const std::string& key,const fs::path& folder,const fs::path& log,con
         }
         std::vector<std::string> observed;
         std::string payload="{\"hour\":"+hour+",\"players\":[";
-        bool first=true, incomplete=false;
+        bool first=true;
+        std::wstring retryMessage;
         for (int i=0; i<3 && !tray.stopping(); ++i) {
             std::string line;
             if (!std::getline(rows,line)) break;
@@ -201,14 +229,21 @@ int follow(const std::string& key,const fs::path& folder,const fs::path& log,con
             if (two==std::string::npos) continue;
             const auto department=line.substr(0,one), account=line.substr(one+1,two-one-1), nickname=line.substr(two+1);
             if (checked.contains(line)) continue;
-            const auto reply=readDialog(folder,nickname,tray);
+            const auto reply=readDialog(folder,gamePid,nickname,tray);
             if (reply=="OFFLINE") {
                 observed.push_back(line);
                 continue;
             }
             const auto sep=reply.find('\t');
             if (sep==std::string::npos || sep==0 || sep>4 || reply.substr(0,sep).find_first_not_of("0123456789")!=std::string::npos) {
-                incomplete=true;
+                if (reply=="UNSUPPORTED")
+                    retryMessage=L"Игровой модуль не поддерживает эту сборку SA-MP.";
+                else if (reply=="PAUSED" || reply=="NO_DIALOG")
+                    retryMessage=L"Игра не вернула диалог. Повторю проверку через 30 секунд.";
+                else if (reply=="BUSY")
+                    retryMessage=L"Открыт игровой чат или диалог. Повторю проверку через 30 секунд.";
+                else if (retryMessage.empty())
+                    retryMessage=L"Ожидаю ответ игрового модуля.";
                 continue;
             }
             observed.push_back(line);
@@ -218,7 +253,7 @@ int follow(const std::string& key,const fs::path& folder,const fs::path& log,con
                 ",\"id\":"+reply.substr(0,sep)+",\"caption\":"+quote(reply.substr(sep+1))+"}";
         }
         if (tray.stopping()) break;
-        if (!oneGameProcess() || !platinumChatSession(log)) continue;
+        if (singleGameProcess()!=gamePid || !currentChatlog(log,gamePid)) continue;
         payload+="]}";
         if (!first && api(key,&payload).code!=200) {
             tray.report(L"Не удалось отправить проверку. Повтор через 20 секунд.");
@@ -226,8 +261,8 @@ int follow(const std::string& key,const fs::path& folder,const fs::path& log,con
             continue;
         }
         checked.insert(observed.begin(),observed.end());
-        if (incomplete) {
-            tray.report(L"Ожидаю ответ игрового модуля. Закройте чат и открытые игровые меню.");
+        if (!retryMessage.empty()) {
+            tray.report(std::move(retryMessage));
             tray.wait(30000);
             continue;
         }
@@ -265,7 +300,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
     fs::create_directories(folder,error);
     if (error) { CloseHandle(mutex); return 1; }
     const auto chatlog=docs/L"GTA San Andreas User Files"/L"SAMP"/L"chatlog.txt";
-    TrayWindow tray;
+    TrayWindow tray(title);
     const auto result=tray.run(instance,[&](const TrayWindow& window){return follow(key,folder,chatlog,window);});
     CloseHandle(mutex);
     return result;
