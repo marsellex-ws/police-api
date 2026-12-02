@@ -1,3 +1,4 @@
+import {collectChiefOnline} from './chief-online.js';
 import {dispatchChiefVk,saveChiefVk} from './chief-vk.js';
 import {collectChiefNews,rotateChiefCollector} from './chief-log.js';
 import {uploadPortalImage} from './portal-image.js';
@@ -118,6 +119,9 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   }
   if(req.method==='POST'&&path==='/api/portal/chiefs/collector'){
     await collectChiefNews({req,res,rpc,bodyJson,send,HttpError});return true;
+  }
+  if((req.method==='GET'||req.method==='POST')&&path==='/api/portal/chiefs/online-collector'){
+    await collectChiefOnline({req,res,supabase,rpc,bodyJson,send,HttpError});return true;
   }
   if(await handleBonusRequest({req,res,url,identity,rpc,supabase,bodyJson,send,HttpError,storageUpload}))return true;
   if(await handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}))return true;
