@@ -7,7 +7,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinderGuide, saveLeadership, saveBinder, binderRow, uploadImage, saveNews, saveNewsAsset, savePersonnel, profileRequest, lockedSlots, saveActivity} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinderGuide, saveLeadership, saveBinder, binderRow, uploadImage, saveNews, saveNewsAsset, savePersonnel, siteVersion, profileRequest, lockedSlots, saveActivity} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -35,6 +35,7 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinde
     else if (path === 'pd_homepage_binder' && options.method === 'GET' && binderRow) response = [binderRow];
     else if (path === 'pd_homepage_binder' && options.method === 'PATCH' && saveBinder) response = saveBinder(u,body,options.headers);
     else if (path === 'pd_news_editor_assets' && saveNewsAsset) response = saveNewsAsset(u, options, body);
+    else if (path === 'pd_site_versions' && siteVersion) response = siteVersion(u,options.method,body);
     else if (path === 'pd_personnel_files' && savePersonnel) response = savePersonnel(u, options, body);
     else if (path === 'pd_news_posts' && saveNews) response = saveNews(u, options, body);
     else if (path === 'ws_profiles') response = [];
@@ -577,4 +578,41 @@ test('minister can create a binder guide with the handbook formatting rules',asy
   await withApp(async base=>{
     assert.equal((await api(base,path,'PUT',{title:'Guide',body_html:'<p>Text</p>',version:0},TOKEN))[0],403);
   });
+});
+
+test('site versions use the authenticated author and guard concurrent edits',async()=>{
+  const path='/api/portal/admin/site-versions';
+  let row;
+  const database=fakeDatabase({role:'admin',siteVersion:(url,method,body)=>{
+    if(method==='POST'){
+      assert.equal(body.created_by,'tester');
+      assert.equal(body.status,undefined);
+      if(row)return [];
+      row={...body,version:1,status:'pending'};
+      return [{id:row.id}];
+    }
+    if(method==='GET')return row?[row]:[];
+    if(!row||url.searchParams.get('version')!=='eq.'+row.version)return [];
+    if(method==='DELETE')row=null;
+    else Object.assign(row,body);
+    return [{id:UID}];
+  }});
+  await withApp(async base=>{
+    const item={id:UID,body:'Обновить раздел',created_by:'arbitrary',status:'added'};
+    assert.equal((await api(base,path,'POST',item))[0],401);
+    assert.equal((await api(base,path,'POST',item,TOKEN))[0],201);
+    assert.equal((await api(base,path,'POST',item,TOKEN))[0],201);
+    assert.equal(row.status,'pending');
+    assert.equal((await api(base,path,'PATCH',{id:UID,version:1,status:'unknown'},TOKEN))[0],400);
+    assert.equal((await api(base,path,'PATCH',{id:UID,version:1,status:'review'},TOKEN))[0],200);
+    assert.equal(row.status,'review');
+    assert.equal((await api(base,path,'PUT',{id:UID,version:1,body:'Stale'},TOKEN))[0],409);
+    assert.equal((await api(base,path,'PUT',{id:UID,version:2,body:'Исправлен текст'},TOKEN))[0],200);
+    assert.equal(row.created_by,'tester');
+    assert.equal((await api(base,path,'DELETE',{id:UID,version:3},TOKEN))[0],200);
+    assert.equal(row,null);
+  },{},database);
+  await withApp(async base=>{
+    assert.equal((await api(base,path,'POST',{id:UID,body:'Изменение'},TOKEN))[0],403);
+  },{},fakeDatabase({role:'minister'}));
 });
