@@ -10,9 +10,12 @@ function words(pattern) {
   return new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:${pattern})(?=$|[^\\p{L}\\p{N}])`,'iu');
 }
 const interview = words('собеседовани[еяюи]|набор(?:а|е|у)?|дод|день открытых дверей');
-const event = words('мп|мероприяти[еяюи]|конкурс(?:а|е|у)?|лекци[яюие]|патрул[ьяюе]|выставк[ауие]|ride[ -]+along');
+const event = words('мп|мероприяти(?:е|я|ю|и|ем)|конкурс(?:а|е|у|ом)?|лекци(?:я|ю|и|е|ей)|патрул(?:ь|я|ю|е|ём|ем|ировани[еяюи]|ированием)|выставк(?:[ауие]|ой)|ride[ -–]+along');
 const conducted = words('нач[а-яё]*л(?:ся|ась|ось|ись|а|и)?|начинается|начинаем|стартовал(?:а|о|и)?|продолжается|ид[её]т|проходит|проводится|проводим|провели|прош[её]л(?:а|о|и)?|заверш[её]н[аоы]?|завершил[а-яё]*|завершилось|окончен[аоы]?|закончен[аоы]?|закончил[а-яё]*|состоял(?:ся|ась|ось|ись)|подош[её]л к концу');
-const cancelled = words('отмен[её]н[аоы]?|отмена|перенес[её]н[аоы]?|переносится|не состоится|не начался|не началось|не проводится|не проводим');
+const eventReport = words('провод(?:ит|ят|ил[аио]?)|пров[её]л[аио]?|провед[её]н[аоы]?|стартует|стартуем');
+const eventHeading = /^(?:отч[её]т\s*[:–—-]\s*)?(?:мп|мероприятие|конкурс|лекция|патруль|выставка|ride[ -–]+along)\s*[:–—-]\s*\S/iu;
+const cancelled = words('отмен[её]н[аоы]?|отмена|отменил[аио]?|перенес[её]н[аоы]?|переносится|не\\s+(?:состоится|состоял(?:ся|ась|ось|ись)|начал(?:ся|ась|ось|ись)|провод(?:ится|им|ит|ят)|пров[её]л[аио]?|провед[её]н[аоы]?|прош[её]л[аио]?)');
+const scheduled = words('состоится|начн[её]тся|начн[её]м|буд(?:ет|ут|ем)\\s+(?:проводить|провед[её]н[аоы]?|проходить)|планируем|запланирован[аоы]?|завтра|через\\s+\\d+');
 
 export function parseChiefNews(line,at,now=Date.now()) {
   if (typeof line !== 'string' || line.length>850 || typeof at !== 'string') return null;
@@ -23,9 +26,16 @@ export function parseChiefNews(line,at,now=Date.now()) {
   if (!match || timestamp.format(time)!==match[1]) return null;
   const department = cities.get(match[2].trim().toLowerCase().replace(/[\s\-–]+/g,' '));
   const evidence = match[4].trim();
-  if (!department || !conducted.test(evidence) || cancelled.test(evidence)) return null;
-  const kind = interview.test(evidence) ? 'interview' : event.test(evidence) ? 'event' : null;
-  return kind ? {department,author:match[3].trim(),kind,at:new Date(time).toISOString(),evidence} : null;
+  if (!department || cancelled.test(evidence)) return null;
+  const isInterview = interview.test(evidence);
+  if (isInterview) {
+    if (!conducted.test(evidence)) return null;
+  } else {
+    if (!event.test(evidence) || scheduled.test(evidence)) return null;
+    if (!conducted.test(evidence) && !eventReport.test(evidence) && !eventHeading.test(evidence)) return null;
+  }
+  const kind = isInterview ? 'interview' : 'event';
+  return {department,author:match[3].trim(),kind,at:new Date(time).toISOString(),evidence};
 }
 
 const hash = token => createHash('sha256').update(token).digest('hex');
