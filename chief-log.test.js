@@ -20,6 +20,30 @@ test('only official police updates about an ongoing or completed activity become
   assert.equal(parseChiefNews(line('Лос Сантос','МП началось'),'2026-12-01T13:00:20Z',now),null);
 });
 
+test('police event reports are recognized in all three departments', () => {
+  for (const [city,department] of [['Лос Сантос','LSPD'],['Сан-Фиерро','SFPD'],['Лас Вентурас','LVPD']]) {
+    for (const message of [
+      'МП: «Полицейские будни»',
+      'Отчёт — Ride Along: 12 участников',
+      'Департамент проводит лекцию.',
+      'Провёл мероприятие для жителей.',
+      'Выставка проведена.',
+      'Завершили маршрут массовым патрулированием.',
+    ]) {
+      const row = parseChiefNews(line(city,message),at,now);
+      assert.equal(row?.department,department,message);
+      assert.equal(row?.kind,'event',message);
+    }
+    for (const message of [
+      'МП: конкурс состоится в 18:00.',
+      'Лекция пройдёт завтра.',
+      'МП: выставка перенесена.',
+      'Лекция не   проведена.',
+      'Патруль: стартуем через 15 минут.',
+    ]) assert.equal(parseChiefNews(line(city,message),at,now),null,message);
+  }
+});
+
 test('collector rejects unauthorized requests and sends only a digest to the database', async () => {
   const valid='a'.repeat(64), args=[];
   const request = {
