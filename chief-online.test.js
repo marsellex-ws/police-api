@@ -32,3 +32,21 @@ test('only active, matching entries are passed to the hourly credit RPC',async()
   });
   assert.equal(response.credited,1);
 });
+
+test('AHK presence accepts ID zero only with a matching observed player name',async()=>{
+  const hour=Math.floor(Date.now()/3600000);
+  const player={department:'LVPD',account:'123',nickname:'Test Chief',id:0,observedNickname:'test_chief'};
+  await collectChiefOnline({
+    req:{method:'POST',headers:{authorization:'Bearer '+'a'.repeat(64)}},
+    res:{setHeader(){}},
+    bodyJson:async()=>({hour,source:'ahk-player-list',players:[
+      player,{...player,department:'LSPD',id:-1},{...player,department:'SFPD',observedNickname:'Test Chief Jr'}
+    ]}),
+    rpc:async(name,params)=>{
+      assert.equal(name,'pd_credit_platinum_chiefs');
+      assert.deepEqual(params.p_active,[{department:'LVPD',account:'123',nickname:'Test Chief'}]);
+      return 1;
+    },
+    send:(_res,status,value)=>{ assert.equal(status,200); assert.equal(value.credited,1); }
+  });
+});

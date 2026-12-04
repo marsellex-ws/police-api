@@ -1,0 +1,475 @@
+﻿#Requires AutoHotkey v1.1.33+
+#NoEnv
+#SingleInstance Ignore
+#Persistent
+
+collector := new ChiefActivity()
+collector.Start()
+return
+
+class ChiefActivity {
+    Start() {
+        this.baseUrl := "https://police-api-b2y4.onrender.com/api/portal/chiefs/"
+        this.chatPath := A_MyDocuments "\GTA San Andreas User Files\SAMP\chatlog.txt"
+        EnvGet, appData, LOCALAPPDATA
+        this.statePath := appData "\PoliceChiefActivityAHK"
+        statePath := this.statePath
+        FileCreateDir, %statePath%
+        this.queuePath := statePath "\pending-news.jsonl"
+        this.queue := []
+        if (queueFile := FileOpen(this.queuePath, "r", "UTF-8")) {
+            while (!queueFile.AtEOF && this.queue.Length() < 200) {
+                record := Trim(queueFile.ReadLine(), "`r`n")
+                if (record != "")
+                    this.queue.Push(record)
+            }
+            queueFile.Close()
+        }
+
+        keyFile := FileOpen(A_ScriptDir "\chief-collector.key", "r", "UTF-8")
+        this.key := keyFile ? Trim(keyFile.Read(128), " `t`r`n") : ""
+        if (keyFile)
+            keyFile.Close()
+        if (!RegExMatch(this.key, "^[0-9a-f]{64}$")) {
+            MsgBox, 48, Сборщик АШ, Положите действующий chief-collector.key рядом со скриптом.
+            ExitApp
+        }
+
+        this.offset := -1
+        this.anchor := ""
+        this.connectedLog := false
+        this.platinumEndpoint := false
+        this.newsRetry := 0
+        this.onlineRetry := 0
+        this.reader := new PlatinumRoster()
+        this.timer := ObjBindMethod(this, "Tick")
+        Menu, Tray, Tip, Сборщик АШ Platinum
+        Menu, Tray, NoStandard
+        Menu, Tray, Add, Статус, ChiefCollectorStatus
+        Menu, Tray, Default, Статус
+        Menu, Tray, Add
+        Menu, Tray, Add, Выход, ChiefCollectorExit
+        this.Report("Ожидаю чатлог и подключение к Platinum.")
+        timer := this.timer
+        SetTimer, % timer, 1000
+    }
+
+    Tick() {
+        if (this.busy || this.invalidKey)
+            return
+        this.busy := true
+        try {
+            this.ReadChat()
+            this.Poll("news")
+            this.Poll("online")
+            if (this.invalidKey)
+                return
+            if (!IsObject(this.news) && this.queue.Length() && A_TickCount >= this.newsRetry)
+                this.SendNews()
+            localHour := SubStr(A_NowUTC, 1, 10)
+            if (!IsObject(this.online) && this.connectedLog && this.lastHour != localHour && A_TickCount >= this.onlineRetry)
+                this.Begin("online", "roster", "GET", "online-collector", "", {localHour: localHour})
+        } catch error {
+            this.Report("Ошибка сборщика. Повтор через 20 секунд.")
+            this.newsRetry := A_TickCount + 20000
+            this.onlineRetry := A_TickCount + 20000
+        } finally {
+            this.busy := false
+        }
+    }
+
+    ReadChat() {
+        if (this.queue.Length() >= 200 || !(log := FileOpen(this.chatPath, "r", "CP0")))
+            return
+        try {
+            if (this.offset < 0) {
+                ; Learn the current server from the log without replaying old news on startup.
+                this.ignoreUntil := log.Length
+                this.offset := 0
+            } else if (this.offset > log.Length || this.anchor != this.Anchor(log, this.offset)) {
+                this.ignoreUntil := 0
+                this.offset := 0
+                this.connectedLog := false
+                this.platinumEndpoint := false
+                this.skipLong := false
+            }
+            log.Pos := this.offset
+            size := Min(65536, log.Length - this.offset)
+            if (size <= 0)
+                return
+            VarSetCapacity(bytes, size + 1, 0)
+            count := log.RawRead(bytes, size)
+            start := 0
+            initialQueueSize := this.queue.Length()
+            Loop, %count% {
+                index := A_Index - 1
+                if (NumGet(bytes, index, "UChar") != 10)
+                    continue
+                if (!this.skipLong && index - start < 4096) {
+                    line := this.Decode(&bytes + start, index - start)
+                    this.ProcessLine(line, this.offset + A_Index > this.ignoreUntil)
+                }
+                this.skipLong := false
+                start := A_Index
+                if (this.queue.Length() >= 200)
+                    break
+            }
+            if (!start && count = 65536) {
+                this.skipLong := true
+                start := count
+            }
+            this.offset += start
+            this.anchor := this.Anchor(log, this.offset)
+            if (this.queue.Length() != initialQueueSize)
+                this.SaveQueue()
+        } finally {
+            log.Close()
+        }
+    }
+
+    Anchor(log, position) {
+        size := Min(48, position)
+        log.Pos := position - size
+        VarSetCapacity(bytes, size + 1, 0)
+        read := log.RawRead(bytes, size)
+        result := ""
+        Loop, %read%
+            result .= Format("{:02x}", NumGet(bytes, A_Index - 1, "UChar"))
+        return result
+    }
+
+    Decode(address, size) {
+        if (!size)
+            return ""
+        utf8 := DllCall("MultiByteToWideChar", "UInt", 65001, "UInt", 8, "Ptr", address
+            , "Int", size, "Ptr", 0, "Int", 0)
+        return StrGet(address, size, utf8 ? "UTF-8" : "CP1251")
+    }
+
+    ProcessLine(line, isNew) {
+        line := Trim(line, " `t`r" Chr(0xFEFF))
+        line := RegExReplace(line, "\{[a-zA-Z0-9]{3,8}\}")
+        if (!RegExMatch(line, "^\[([01]\d|2[0-3]):([0-5]\d):([0-5]\d)\]\h*(.*)$", parts))
+            return
+        message := parts4
+        if (RegExMatch(message, "i)^SA-MP .*Запущен")) {
+            this.connectedLog := false
+            this.platinumEndpoint := false
+        } else if (RegExMatch(message, "i)^(Подключение к|Connecting to)\h+")) {
+            this.connectedLog := false
+            this.platinumEndpoint := RegExMatch(message, "i)^(Подключение к|Connecting to)\h+185\.71\.66\.21:7771(?:\D|$)")
+        } else if (RegExMatch(message, "i)^(Подключ[её]н к|Connected to)\h+")) {
+            this.connectedLog := this.platinumEndpoint && InStr(message, "Absolute Role Play | Platinum")
+        } else if (RegExMatch(message, "i)^(Disconnected|Lost connection|Server closed the connection|Потеряно соединение|Сервер закрыл соединение|Отключ[её]н от сервера|Переподключение)")) {
+            this.connectedLog := false
+        }
+        if (!isNew || !this.connectedLog || StrLen(line) > 850
+            || !RegExMatch(message, "i)^\[Гос\.\h*Новости\h+Полиция\h+(Лос[\h–-]+Сантос|Сан[\h–-]+Фиерро|Лас[\h–-]+Вентурас)\h*\]\h*[^:\[\]]{2,64}:\h*\S"))
+            return
+        at := this.UtcFromMoscow(parts1 parts2 parts3)
+        this.queue.Push("{" this.Quote("line") ":" this.Quote(line) "," this.Quote("at") ":" this.Quote(at) "}")
+    }
+
+    UtcFromMoscow(clock) {
+        nowMoscow := A_NowUTC
+        EnvAdd, nowMoscow, 3, Hours
+        grace := nowMoscow
+        EnvAdd, grace, 2, Minutes
+        at := SubStr(nowMoscow, 1, 8) clock
+        if (at > grace)
+            EnvAdd, at, -1, Days
+        EnvAdd, at, -3, Hours
+        return RegExReplace(at, "^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$", "$1-$2-$3T$4:$5:$6Z")
+    }
+
+    SaveQueue() {
+        temp := this.queuePath ".tmp"
+        if (!(file := FileOpen(temp, "w", "UTF-8-RAW")))
+            return
+        for _, record in this.queue
+            file.Write(record "`n")
+        file.Close()
+        destination := this.queuePath
+        FileMove, %temp%, %destination%, 1
+    }
+
+    Quote(text) {
+        slash := Chr(92), q := Chr(34)
+        text := StrReplace(text, slash, slash slash)
+        text := StrReplace(text, q, slash q)
+        text := RegExReplace(text, "[\x00-\x1f]", " ")
+        return q text q
+    }
+
+    Bytes(text) {
+        size := StrPut(text, "UTF-8") - 1
+        VarSetCapacity(buffer, size + 1, 0)
+        StrPut(text, &buffer, size + 1, "UTF-8")
+        result := ComObjArray(0x11, size)
+        Loop, %size%
+            result[A_Index - 1] := NumGet(buffer, A_Index - 1, "UChar")
+        return result
+    }
+
+    Begin(channel, kind, method, route, payload, detail) {
+        request := ComObjCreate("WinHttp.WinHttpRequest.5.1")
+        request.SetTimeouts(4000, 4000, 4000, 10000)
+        request.Open(method, this.baseUrl route, true)
+        request.Option(6) := false
+        request.SetRequestHeader("Authorization", "Bearer " this.key)
+        if (method = "POST") {
+            request.SetRequestHeader("Content-Type", "application/json; charset=utf-8")
+            request.Send(this.Bytes(payload))
+        } else {
+            request.Send()
+        }
+        this[channel] := {request: request, kind: kind, detail: detail, expires: A_TickCount + 26000}
+    }
+
+    Poll(channel) {
+        pending := this[channel]
+        if (!IsObject(pending))
+            return
+        completed := false
+        status := 0
+        body := ""
+        try {
+            completed := pending.request.WaitForResponse(0)
+            status := pending.request.Status
+            body := pending.request.ResponseText
+            if (status = 200 && !completed && pending.kind = "roster") {
+                expected := Trim(pending.request.GetResponseHeader("Content-Length"), " `t`r`n")
+                if (!RegExMatch(expected, "^\d+$") || (StrPut(body, "UTF-8") - 1) != (expected + 0))
+                    status := 0
+            }
+        } catch error {
+            status := 0
+        }
+        if (status = 200 && pending.kind != "roster" && !RegExMatch(body, "s)^\s*\{.*\}\s*$"))
+            status := 0
+        if (!status && !completed && A_TickCount < pending.expires)
+            return
+        if (!status && !completed)
+            try pending.request.Abort()
+        this.Delete(channel)
+        if (status = 401 || status = 403) {
+            this.invalidKey := true
+            this.Report("Ключ сборщика недействителен. Замените файл и перезапустите AHK.")
+        } else if (status != 200) {
+            this[channel "Retry"] := A_TickCount + 20000
+            this.Report("API не подтвердил отправку (" status "). Повтор через 20 секунд.")
+        } else if (pending.kind = "news") {
+            this.queue.RemoveAt(1, pending.detail.count)
+            this.SaveQueue()
+            this.Report("Госновости обработаны. " this.CreditStatus(body))
+        } else if (pending.kind = "roster") {
+            this.CheckOnline(body, pending.detail.localHour)
+        } else if (pending.kind = "online") {
+            this.lastHour := pending.detail.localHour
+            this.Report("Проверка онлайна завершена. " this.CreditStatus(body))
+        }
+    }
+
+    CreditStatus(body) {
+        needle := Chr(34) "credited" Chr(34) "\s*:\s*(\d+)"
+        return RegExMatch(body, needle, hit) ? "Начислений: " hit1 "." : ""
+    }
+
+    SendNews() {
+        count := Min(this.queue.Length(), 12)
+        items := ""
+        Loop, %count%
+            items .= (A_Index = 1 ? "" : ",") this.queue[A_Index]
+        this.Begin("news", "news", "POST", "collector", "{" this.Quote("lines") ":[" items "]}", {count: count})
+    }
+
+    CheckOnline(payload, localHour) {
+        if (!this.connectedLog)
+            return
+        rows := StrSplit(RTrim(payload, "`r`n"), "`n", "`r")
+        if (!rows.Length() || !RegExMatch(rows[1], "^\d+$")) {
+            this.onlineRetry := A_TickCount + 20000
+            return
+        }
+        roster := this.reader.Snapshot()
+        if (!IsObject(roster)) {
+            this.onlineRetry := A_TickCount + 30000
+            this.Report("Ожидаю доступ к списку игроков Platinum.")
+            return
+        }
+        items := ""
+        for index, row in rows {
+            if (index = 1)
+                continue
+            fields := StrSplit(row, "`t")
+            if (fields.Length() != 3 || !RegExMatch(fields[1], "^(LSPD|SFPD|LVPD)$")
+                || !RegExMatch(fields[2], "^\d{1,20}$"))
+                continue
+            player := this.reader.Player(roster, fields[3])
+            if (player.id < 0)
+                continue
+            items .= (items = "" ? "" : ",") "{"
+                . this.Quote("department") ":" this.Quote(fields[1]) ","
+                . this.Quote("account") ":" this.Quote(fields[2]) ","
+                . this.Quote("nickname") ":" this.Quote(fields[3]) ","
+                . this.Quote("observedNickname") ":" this.Quote(player.nickname) ","
+                . this.Quote("id") ":" player.id "}"
+        }
+        if (items = "") {
+            this.lastHour := localHour
+            this.Report("В почасовой проверке шефы вне сети.")
+            return
+        }
+        body := "{" this.Quote("source") ":" this.Quote("ahk-player-list") ","
+            . this.Quote("hour") ":" rows[1] "," this.Quote("players") ":[" items "]}"
+        this.Begin("online", "online", "POST", "online-collector", body, {localHour: localHour})
+    }
+
+    Report(text) {
+        this.status := text
+        tip := "Сборщик АШ Platinum`n" text
+        Menu, Tray, Tip, %tip%
+    }
+}
+
+ChiefCollectorStatus:
+    MsgBox, 64, Сборщик АШ Platinum, % collector.status
+return
+
+ChiefCollectorExit:
+    ExitApp
+return
+
+; Read-only version of the player-pool lookup used by Police_Script_NewMenu.ahk.
+class PlatinumRoster {
+    Snapshot() {
+        Process, Exist, gta_sa.exe
+        pid := ErrorLevel
+        if (!pid) {
+            Process, Exist, gta-sa.exe
+            pid := ErrorLevel
+        }
+        if (!pid)
+            return ""
+        process := DllCall("OpenProcess", "UInt", 0x1010, "Int", 0, "UInt", pid, "Ptr")
+        if (!process)
+            return ""
+        try {
+            base := this.ModuleBase(pid)
+            if (!base)
+                return ""
+            marker := this.Number(process, base + 0x1036, "UChar")
+            layout := this.Layout(marker)
+            if (!IsObject(layout))
+                return ""
+
+            game := this.Number(process, base + layout.game)
+            if (!game || !this.Connected(process, game, layout))
+                return ""
+            pools := this.Number(process, game + layout.pools)
+            pool := pools ? this.Number(process, pools + layout.playerPool) : 0
+            if (!pool)
+                return ""
+            ownId := this.Number(process, pool + layout.localId, "UShort")
+            own := this.CString(process, base + layout.username, 25)
+            if (own = "" || !RegExMatch(ownId, "^\d+$") || ownId >= 1004)
+                return ""
+            if (!this.Bytes(process, pool + layout.remotePlayers, 4 * 1004, slots))
+                return ""
+
+            result := {}
+            this.Add(result, own, ownId)
+            Loop, 1004 {
+                id := A_Index - 1
+                entry := NumGet(slots, id * 4, "UInt")
+                if (!entry || id = ownId)
+                    continue
+                npc := this.Number(process, entry + layout.npc)
+                length := this.Number(process, entry + layout.nameLength)
+                if (npc || length < 1 || length > 24)
+                    continue
+                address := length <= 15 ? entry + layout.name : this.Number(process, entry + layout.name)
+                nickname := this.CString(process, address, length + 1)
+                if (nickname != "")
+                    this.Add(result, nickname, id)
+            }
+            return this.Connected(process, game, layout) ? result : ""
+        } finally {
+            DllCall("CloseHandle", "Ptr", process)
+        }
+    }
+
+    Player(roster, nickname) {
+        key := this.NormalizeName(nickname)
+        return roster.HasKey(key) ? roster[key] : {id: -1}
+    }
+
+    Add(roster, nickname, id) {
+        key := this.NormalizeName(nickname)
+        roster[key] := roster.HasKey(key) ? {id: -1} : {id: id, nickname: nickname}
+    }
+
+    NormalizeName(nickname) {
+        StringLower, lower, nickname
+        return Trim(RegExReplace(lower, "[\s_]+", "_"), "_")
+    }
+
+    Connected(process, game, layout) {
+        ; CNetGame stores nPort, bLanMode and 100 map icons before nGameState.
+        return this.Number(process, game + layout.port + 0x198) = layout.connected
+            && this.Number(process, game + layout.port) = 7771
+            && this.CString(process, game + layout.ip, 100) = "185.71.66.21"
+    }
+
+    Layout(marker) {
+        static layouts := {0xD8: {game: 0x21A0F8, username: 0x219A6F, pools: 0x3CD, playerPool: 0x18, localId: 4
+            , remotePlayers: 0x2E, nameLength: 0x1C, name: 0x0C, npc: 4, ip: 0x20, port: 0x225, connected: 14}
+            , 0xA8: {game: 0x21A100, username: 0x219A77, pools: 0x3C5, playerPool: 0x08, localId: 0
+            , remotePlayers: 0x26, nameLength: 0x24, name: 0x14, npc: 8, ip: 0x1C, port: 0x221, connected: 5}
+            , 0x78: {game: 0x2ACA24, username: 0x2AC187, pools: 0x3DE, playerPool: 0x08, localId: 0
+            , remotePlayers: 0x26, nameLength: 0x24, name: 0x14, npc: 4, ip: 0x30, port: 0x235, connected: 5}}
+        return layouts.HasKey(marker) ? layouts[marker] : ""
+    }
+
+    ModuleBase(pid) {
+        ; MODULEENTRY32W is aligned to the bitness of the AHK interpreter.
+        snapshot := DllCall("CreateToolhelp32Snapshot", "UInt", 0x18, "UInt", pid, "Ptr")
+        if (!snapshot || snapshot = -1)
+            return 0
+        size := A_PtrSize = 8 ? 1080 : 1064
+        nameOffset := A_PtrSize = 8 ? 48 : 32
+        baseOffset := A_PtrSize = 8 ? 24 : 20
+        VarSetCapacity(entry, size, 0)
+        NumPut(size, entry, 0, "UInt")
+        try {
+            found := DllCall("Module32FirstW", "Ptr", snapshot, "Ptr", &entry)
+            while (found) {
+                if (StrGet(&entry + nameOffset, 256, "UTF-16") = "samp.dll")
+                    return NumGet(entry, baseOffset, "Ptr")
+                found := DllCall("Module32NextW", "Ptr", snapshot, "Ptr", &entry)
+            }
+            return 0
+        } finally {
+            DllCall("CloseHandle", "Ptr", snapshot)
+        }
+    }
+
+    Bytes(process, address, length, ByRef data) {
+        if (!address)
+            return false
+        VarSetCapacity(data, length + 1, 0)
+        return DllCall("ReadProcessMemory", "Ptr", process, "Ptr", address, "Ptr", &data
+            , "UPtr", length, "UPtr*", read, "Int") && read = length
+    }
+
+    Number(process, address, type := "UInt") {
+        length := type = "UChar" ? 1 : type = "UShort" ? 2 : 4
+        return this.Bytes(process, address, length, data) ? NumGet(data, 0, type) : ""
+    }
+
+    CString(process, address, length) {
+        if (!this.Bytes(process, address, length, data))
+            return ""
+        return StrGet(&data, "CP1251")
+    }
+}
