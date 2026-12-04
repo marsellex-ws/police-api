@@ -19,6 +19,10 @@ const num = (v,min,max) => { const n=Number(v); return Number.isFinite(n)&&n>=mi
 const needsLogin = (u,HttpError) => {if(!u?.login)throw new HttpError(401,'Требуется авторизация');};
 const rankTrack = u => u.role==='leader'?'leader':'senior';
 const safeUrl = s => {try{const u=new URL(s);return u.protocol==='https:' && !u.username && !u.password && s.length<=850;}catch{return false}};
+const WORKSPACE_ERRORS = {
+ PT400:'Проверьте данные операции',PT403:'Недостаточно прав',PT404:'Запись не найдена',
+ PT409:'Запись уже обработана или требует сверки в реестре'
+};
 
 export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}) {
  const path=url.pathname;
@@ -28,6 +32,7 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
  const level=scope(u),manage=level==='all',dept=DEPT_OK(u.department)?u.department:null;
  const requireManager=()=>{if(!manage)throw new HttpError(403,'Недостаточно прав');};
  const canEdit=(d,t)=>manage || (level==='leader'&&d===dept&&t==='senior');
+ const canManageBlacklist=d=>manage || (level==='leader'&&d===dept);
  const maySee=(d,t,n)=>canEdit(d,t) || (d===dept && t===rankTrack(u) && n.toLowerCase()===String(u.nickname).toLowerCase());
  const returnJSON=(code,value)=>{send(res,code,{ok:true,...value});return true;};
  const getMember=async (d,t,n)=>{
@@ -78,8 +83,25 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    if(level==='leader'){filters.department=`eq.${dept}`;filters.track='eq.senior'}
    if(level==='self'){if(!dept)throw new HttpError(403,'Нет департамента');filters.department=`eq.${dept}`;filters.track=`eq.${rankTrack(u)}`;filters.nickname=`eq.${u.nickname}`}
    if(manage&&DEPT_OK(url.searchParams.get('department')))filters.department=`eq.${url.searchParams.get('department')}`;
+   if(u.role!=='minister')filters.track='eq.senior';
    const hist=await supabase('GET',`pd_quest_legacy_history?${qstr(filters)}`);
    return returnJSON(200,{items:level==='self'?hist.filter(x=>String(x.nickname).toLowerCase()===String(u.nickname).toLowerCase()):hist});
+ }
+ if(req.method==='POST'&&path==='/api/portal/quests/chief-work'){
+   if(u.role!=='minister')throw new HttpError(403,'Вкладка доступна министру');
+   const b=await bodyJson(req,3500),amount=num(b.amount,0.01,100000);
+   if(!UUID.test(b.id)||!UUID.test(b.member_id)||!/^\d{4}-\d{2}-\d{2}$/.test(b.event_date)
+     || !Number.isFinite(Date.parse(b.event_date))||new Date(b.event_date).toISOString().slice(0,10)!==b.event_date
+     || amount===null||!textField(b.description,500))throw new HttpError(400,'Укажите шефа, дату, баллы и причину');
+   const result=await rpc('pd_quest_record_chief_work',{p_id:b.id,p_member:b.member_id,p_date:b.event_date,
+     p_amount:amount,p_reason:textField(b.description,500),p_actor:u.login},{errors:WORKSPACE_ERRORS});
+   return returnJSON(200,{item:result});
+ }
+ const thawMatch=/^\/api\/portal\/quests\/exchange\/(\d{1,18})\/thaw-marker$/.exec(path);
+ if(req.method==='POST'&&thawMatch){
+   if(!manage&&level!=='leader')throw new HttpError(403,'Недостаточно прав');
+   const result=await rpc('pd_quest_mark_exchange_thawed',{p_id:thawMatch[1],p_actor:u.login},{errors:WORKSPACE_ERRORS});
+   return returnJSON(200,{item:result});
  }
  if(req.method==='GET'&&path==='/api/portal/quests/ledger'){
    const filters={select:'id,department,track,nickname,amount,description,performed_by,created_at',order:'created_at.desc',limit:'300'};
@@ -142,19 +164,34 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    return returnJSON(200,{item:result});
  }
  if(req.method==='POST'&&path==='/api/portal/quests/members'){
-   const b=await bodyJson(req,1800),d=manage?textField(b.department,8):dept,t=manage?textField(b.track,10):'senior';
-   if(!DEPT_OK(d)||!TRACKS.has(t)||!canEdit(d,t))throw new HttpError(403,'Недоступно для этого департамента');
+   const b=await bodyJson(req,3500),d=manage?textField(b.department,8):dept,t=manage?textField(b.track,10):b.track==='blacklist'?'blacklist':'senior';
+   if(!DEPT_OK(d)||!TRACKS.has(t)||!(t==='blacklist'?canManageBlacklist(d):canEdit(d,t)))throw new HttpError(403,'Недоступно для этого департамента');
    const nickname=textField(b.nickname,80);if(!/^[\p{L}\p{N}_.\- ]{3,80}$/u.test(nickname))throw new HttpError(400,'Неверный ник');
    const record={department:d,track:t,nickname,account_number:textField(b.account_number,30),warnings:textField(b.warnings,180),note:textField(b.note,500)};
-   const created=await supabase('POST',`pd_quest_members?select=${COLS}`,[record],{prefer:'return=representation'});
+   if(t==='blacklist'){
+     if(!record.warnings)throw new HttpError(400,'Укажите причину добавления в чёрный список');
+     record.blacklist_removed_at=null;
+     record.updated_at=new Date().toISOString();
+   }
+   const query={select:COLS};
+   if(t==='blacklist')query.on_conflict='department,nickname,track';
+   const created=await supabase('POST',`pd_quest_members?${qstr(query)}`,[record],
+     {prefer:t==='blacklist'?'resolution=merge-duplicates,return=representation':'return=representation'});
    return returnJSON(201,{item:created?.[0]});
  }
  const memberMatch=/^\/api\/portal\/quests\/members\/([0-9a-f-]{36})$/i.exec(path);
  if(req.method==='PUT'&&memberMatch){
    const id=memberMatch[1],rows=await supabase('GET',`pd_quest_members?${qstr({select:COLS,id:`eq.${id}`,limit:'1'})}`),member=rows?.[0];
    if(!member)throw new HttpError(404,'Сотрудник не найден');
-   if(!canEdit(member.department,member.track))throw new HttpError(403,'Нельзя менять данные чужого департамента');
-   const b=await bodyJson(req,2000),record={account_number:textField(b.account_number,30),warnings:textField(b.warnings,180),note:textField(b.note,500),proof:textField(b.proof,300),updated_at:new Date().toISOString()};
+   if(!(member.track==='blacklist'?canManageBlacklist(member.department):canEdit(member.department,member.track)))throw new HttpError(403,'Нельзя менять данные чужого департамента');
+   const b=await bodyJson(req,4000),record={updated_at:new Date().toISOString()};
+   if(member.track==='blacklist'&&b.remove_from_blacklist===true){
+     record.blacklist_removed_at=record.updated_at;
+   }else{
+     for(const [field,limit] of Object.entries({account_number:30,warnings:180,note:500,proof:300,reprimands:180})){
+       if(Object.hasOwn(b,field))record[field]=textField(b[field],limit);
+     }
+   }
    const updated=await supabase('PATCH',`pd_quest_members?${qstr({id:`eq.${id}`,select:COLS})}`,record,{prefer:'return=representation'});
    return returnJSON(200,{item:updated?.[0]});
  }
