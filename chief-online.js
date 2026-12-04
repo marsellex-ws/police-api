@@ -1,3 +1,4 @@
+import {Buffer} from 'node:buffer';
 import {createHash,timingSafeEqual} from 'node:crypto';
 
 const departments = new Set(['LSPD','SFPD','LVPD']);

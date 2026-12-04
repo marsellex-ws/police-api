@@ -9,7 +9,9 @@ return
 
 class ChiefActivity {
     Start() {
-        this.baseUrl := "https://police-api-b2y4.onrender.com/api/portal/chiefs/"
+        this.primaryUrl := "https://pbwgvyhchpzmgqjyqxzv.supabase.co/functions/v1/pd-chief-collector/"
+        this.backupUrl := "https://police-api-b2y4.onrender.com/api/portal/chiefs/"
+        this.baseUrl := this.primaryUrl
         this.chatPath := A_MyDocuments "\GTA San Andreas User Files\SAMP\chatlog.txt"
         EnvGet, appData, LOCALAPPDATA
         this.statePath := appData "\PoliceChiefActivityAHK"
@@ -230,11 +232,16 @@ class ChiefActivity {
         return result
     }
 
-    Begin(channel, kind, method, route, payload, detail) {
+    Begin(channel, kind, method, route, payload, detail, endpoint := "", retried := false) {
+        if (endpoint = "")
+            endpoint := this.baseUrl
+        edge := endpoint = this.primaryUrl
+        pending := {kind: kind, method: method, route: route, payload: payload, detail: detail, endpoint: endpoint
+            , retried: retried, expires: A_TickCount + (edge ? 39000 : 95000)}
         try {
             request := ComObjCreate("WinHttp.WinHttpRequest.5.1")
-            request.SetTimeouts(8000, 10000, 10000, 65000)
-            request.Open(method, this.baseUrl route, true)
+            request.SetTimeouts(8000, 10000, 10000, edge ? 18000 : 65000)
+            request.Open(method, endpoint route, true)
             request.Option(6) := false
             request.SetRequestHeader("Authorization", "Bearer " this.key)
             if (method = "POST") {
@@ -243,10 +250,22 @@ class ChiefActivity {
             } else {
                 request.Send()
             }
-            this[channel] := {request: request, kind: kind, method: method, detail: detail, expires: A_TickCount + 95000}
+            pending.request := request
+            this[channel] := pending
         } catch error {
-            this.RequestFailure(channel, this.TransportMessage(this.TransportErrorCode(error)))
+            if (!this.TryBackup(channel, pending))
+                this.RequestFailure(channel, this.TransportMessage(this.TransportErrorCode(error)))
         }
+    }
+
+    TryBackup(channel, pending) {
+        if (pending.retried || this.backupUrl = "")
+            return false
+        other := pending.endpoint = this.primaryUrl ? this.backupUrl : this.primaryUrl
+        if (other = "" || other = pending.endpoint)
+            return false
+        this.Begin(channel, pending.kind, pending.method, pending.route, pending.payload, pending.detail, other, true)
+        return true
     }
 
     Poll(channel) {
@@ -280,6 +299,10 @@ class ChiefActivity {
         if (!status && !completed)
             try pending.request.Abort()
         this.Delete(channel)
+        if ((!status || status >= 500) && this.TryBackup(channel, pending))
+            return
+        if (status = 200)
+            this.baseUrl := pending.endpoint
         if (!status) {
             failure := pending.errorCode ? this.TransportMessage(pending.errorCode)
                 : completed ? "API вернул неполный ответ" : "истекло время ожидания ответа API"
@@ -288,7 +311,7 @@ class ChiefActivity {
         }
         if (channel = "diagnostic") {
             if (status = 200)
-                this.LocalMessage("Связь с сайтом есть. Ключ принят.")
+                this.LocalMessage("Связь с сайтом есть. Ключ принят." (pending.endpoint = this.primaryUrl ? " Маршрут Supabase." : pending.endpoint = this.backupUrl ? " Маршрут Render." : ""))
             else
                 this.RequestFailure(channel, this.HttpFailure(status))
             return
