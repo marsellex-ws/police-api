@@ -83,12 +83,12 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    if(level==='leader'){filters.department=`eq.${dept}`;filters.track='eq.senior'}
    if(level==='self'){if(!dept)throw new HttpError(403,'Нет департамента');filters.department=`eq.${dept}`;filters.track=`eq.${rankTrack(u)}`;filters.nickname=`eq.${u.nickname}`}
    if(manage&&DEPT_OK(url.searchParams.get('department')))filters.department=`eq.${url.searchParams.get('department')}`;
-   if(u.role!=='minister')filters.track='eq.senior';
+   if(!manage)filters.track='eq.senior';
    const hist=await supabase('GET',`pd_quest_legacy_history?${qstr(filters)}`);
    return returnJSON(200,{items:level==='self'?hist.filter(x=>String(x.nickname).toLowerCase()===String(u.nickname).toLowerCase()):hist});
  }
  if(req.method==='POST'&&path==='/api/portal/quests/chief-work'){
-   if(u.role!=='minister')throw new HttpError(403,'Вкладка доступна министру');
+   requireManager();
    const b=await bodyJson(req,3500),amount=num(b.amount,0.01,100000);
    if(!UUID.test(b.id)||!UUID.test(b.member_id)||!/^\d{4}-\d{2}-\d{2}$/.test(b.event_date)
      || !Number.isFinite(Date.parse(b.event_date))||new Date(b.event_date).toISOString().slice(0,10)!==b.event_date
