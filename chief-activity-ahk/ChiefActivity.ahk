@@ -756,6 +756,8 @@ class PlatinumRoster {
     }
 
     Add(roster, nickname, id) {
+        ; Platinum appends a tag such as " {snw2}" to displayed names.
+        nickname := RegExReplace(nickname, "[ _]+\{[a-zA-Z0-9_-]+\}\z")
         key := this.NormalizeName(nickname)
         roster[key] := roster.HasKey(key) ? {id: -1} : {id: id, nickname: nickname}
     }
