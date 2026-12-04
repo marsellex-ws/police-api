@@ -343,8 +343,11 @@ return
 ; Read-only version of the player-pool lookup used by Police_Script_NewMenu.ahk.
 class PlatinumRoster {
     Snapshot() {
-        Process, Exist, gta_sa.exe
-        pid := ErrorLevel
+        WinGet, pid, PID, GTA:SA:MP
+        if (!pid) {
+            Process, Exist, gta_sa.exe
+            pid := ErrorLevel
+        }
         if (!pid) {
             Process, Exist, gta-sa.exe
             pid := ErrorLevel
