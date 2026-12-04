@@ -233,7 +233,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (await handleExamRequest({ req, res, url, supabase, identity, bodyJson, send, HttpError })) return;
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true } });
+        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true, admin_role_parity: true } });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/auth/register') {
@@ -339,8 +339,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
            !['ALL',...DEPARTMENTS].includes(dept)) throw new HttpError(400,'Invalid selection');
         if((['developer','admin','minister'].includes(role) && dept!=='ALL') ||
            (['leader','senior'].includes(role) && !DEPARTMENTS.has(dept))) throw new HttpError(400,'Invalid department');
-        if(user.role!=='developer' && (['developer','admin'].includes(role) ||
-           (role==='minister' && user.role!=='admin'))) throw new HttpError(403,'Access denied');
+        if(!user.is_admin && !['leader','senior'].includes(role)) throw new HttpError(403,'Access denied');
         const result=await rpc('pd_ws_role_assign',{p_actor:user.login,p_target:target,p_role:role,p_dept:dept});
         return send(res,200,{ok:true,...result});
       }
