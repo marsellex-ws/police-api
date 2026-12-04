@@ -48,6 +48,7 @@ class ChiefActivity {
         Menu, Tray, Add, Статус, ChiefCollectorStatus
         Menu, Tray, Default, Статус
         Menu, Tray, Add, Локальный чат АШ, ChiefCollectorOpenChat
+        Menu, Tray, Add, Проверить связь, ChiefCollectorCheckConnection
         Menu, Tray, Add
         Menu, Tray, Add, Выход, ChiefCollectorExit
         this.Report("Ожидаю чатлог и подключение к Platinum.")
@@ -56,10 +57,13 @@ class ChiefActivity {
     }
 
     Tick() {
-        if (this.busy || this.invalidKey)
+        if (this.busy)
             return
         this.busy := true
         try {
+            this.Poll("diagnostic")
+            if (this.invalidKey)
+                return
             this.ReadChat()
             this.Poll("news")
             this.Poll("online")
@@ -222,18 +226,22 @@ class ChiefActivity {
     }
 
     Begin(channel, kind, method, route, payload, detail) {
-        request := ComObjCreate("WinHttp.WinHttpRequest.5.1")
-        request.SetTimeouts(4000, 4000, 4000, 10000)
-        request.Open(method, this.baseUrl route, true)
-        request.Option(6) := false
-        request.SetRequestHeader("Authorization", "Bearer " this.key)
-        if (method = "POST") {
-            request.SetRequestHeader("Content-Type", "application/json; charset=utf-8")
-            request.Send(this.Bytes(payload))
-        } else {
-            request.Send()
+        try {
+            request := ComObjCreate("WinHttp.WinHttpRequest.5.1")
+            request.SetTimeouts(8000, 10000, 10000, 65000)
+            request.Open(method, this.baseUrl route, true)
+            request.Option(6) := false
+            request.SetRequestHeader("Authorization", "Bearer " this.key)
+            if (method = "POST") {
+                request.SetRequestHeader("Content-Type", "application/json; charset=utf-8")
+                request.Send(this.Bytes(payload))
+            } else {
+                request.Send()
+            }
+            this[channel] := {request: request, kind: kind, method: method, detail: detail, expires: A_TickCount + 95000}
+        } catch error {
+            this.RequestFailure(channel, this.TransportMessage(this.TransportErrorCode(error)))
         }
-        this[channel] := {request: request, kind: kind, detail: detail, expires: A_TickCount + 26000}
     }
 
     Poll(channel) {
@@ -247,22 +255,39 @@ class ChiefActivity {
             completed := pending.request.WaitForResponse(0)
             status := pending.request.Status
             body := pending.request.ResponseText
-            if (status = 200 && !completed && (pending.kind = "roster" || pending.kind = "manual-roster")) {
+            if (status = 200 && !completed && pending.method = "GET") {
                 expected := Trim(pending.request.GetResponseHeader("Content-Length"), " `t`r`n")
                 if (!RegExMatch(expected, "^\d+$") || (StrPut(body, "UTF-8") - 1) != (expected + 0))
                     status := 0
             }
         } catch error {
-            status := 0
+            code := this.TransportErrorCode(error)
+            ; A status or header can be unavailable while a background request is still in flight.
+            if (code && code != 12019 && code != 12101 && code != 12150)
+                pending.errorCode := code
+            if (status = 200)
+                status := 0
         }
-        if (status = 200 && pending.kind != "roster" && pending.kind != "manual-roster"
-            && !RegExMatch(body, "s)^\s*\{.*\}\s*$"))
+        if (status = 200 && pending.method = "POST" && !RegExMatch(body, "s)^\s*\{.*\}\s*$"))
             status := 0
-        if (!status && !completed && A_TickCount < pending.expires)
+        if (!status && !completed && !pending.errorCode && A_TickCount < pending.expires)
             return
         if (!status && !completed)
             try pending.request.Abort()
         this.Delete(channel)
+        if (!status) {
+            failure := pending.errorCode ? this.TransportMessage(pending.errorCode)
+                : completed ? "API вернул неполный ответ" : "истекло время ожидания ответа API"
+            this.RequestFailure(channel, failure)
+            return
+        }
+        if (channel = "diagnostic") {
+            if (status = 200)
+                this.LocalMessage("Связь с сайтом есть. Ключ принят.")
+            else
+                this.RequestFailure(channel, this.HttpFailure(status))
+            return
+        }
         if (channel = "manual") {
             try this.ManualResponse(status, body, pending)
             catch error
@@ -273,8 +298,7 @@ class ChiefActivity {
             this.invalidKey := true
             this.Report("Ключ сборщика недействителен. Замените файл и перезапустите AHK.")
         } else if (status != 200) {
-            this[channel "Retry"] := A_TickCount + 20000
-            this.Report("API не подтвердил отправку (" status "). Повтор через 20 секунд.")
+            this.RequestFailure(channel, this.HttpFailure(status))
         } else if (pending.kind = "news") {
             this.queue.RemoveAt(1, pending.detail.count)
             this.SaveQueue()
@@ -285,6 +309,43 @@ class ChiefActivity {
             this.lastHour := pending.detail.localHour
             this.Report("Проверка онлайна завершена. " this.CreditStatus(body))
         }
+    }
+
+    TransportErrorCode(error) {
+        if (!RegExMatch(error.Message " " error.Extra, "i)\b(?:0x)?8007([0-9a-f]{4})\b", match))
+            return 0
+        return DllCall("msvcrt\wcstoul", "WStr", match1, "Ptr", 0, "Int", 16, "CDecl UInt")
+    }
+
+    TransportMessage(code) {
+        static reasons := {12002:"тайм-аут ответа API", 12007:"адрес API не найден (DNS)"
+            , 12029:"не удалось подключиться к API", 12030:"соединение с API прервано"
+            , 12157:"ошибка защищённого соединения", 12175:"ошибка сертификата HTTPS"}
+        return (reasons.HasKey(code) ? reasons[code] : "сбой соединения с API") (code ? " (WinHTTP " code ")" : "")
+    }
+
+    HttpFailure(status) {
+        if (status = 401 || status = 403)
+            return "сервер отклонил ключ (HTTP " status ")"
+        return "сервер ответил HTTP " status
+    }
+
+    RequestFailure(channel, reason) {
+        if (channel = "manual" || channel = "diagnostic") {
+            this.LocalMessage("Сайт: " reason ".")
+        } else {
+            this[channel "Retry"] := A_TickCount + 20000
+            activity := channel = "news" ? "Госновости" : "Онлайн"
+            this.Report(activity ": " reason ". Повтор через 20 секунд.")
+        }
+    }
+
+    CheckConnection() {
+        this.ShowTestChat()
+        if (IsObject(this.diagnostic))
+            return
+        this.LocalMessage("Проверяю связь с сайтом и ключ сборщика…")
+        this.Begin("diagnostic", "diagnostic", "GET", "online-collector", "", {})
     }
 
     CreditStatus(body) {
@@ -414,7 +475,7 @@ class ChiefActivity {
 
     ManualResponse(status, body, pending) {
         if (status != 200) {
-            this.LocalMessage("Сайт: проверка не подтверждена (" status ").")
+            this.RequestFailure("manual", this.HttpFailure(status))
             return
         }
         if (pending.kind != "manual-roster") {
@@ -479,6 +540,10 @@ return
 ^+F10::
 ChiefCollectorOpenChat:
     collector.ShowTestChat()
+return
+
+ChiefCollectorCheckConnection:
+    collector.CheckConnection()
 return
 
 ChiefCollectorSubmit:
