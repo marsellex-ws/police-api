@@ -436,7 +436,7 @@ class ChiefActivity {
         }
         if (items = "") {
             this.lastHour := localHour
-            this.Report("В почасовой проверке шефы вне сети.")
+            this.Report("Почасовая проверка: шефы не найдены в списке игроков.")
             return
         }
         body := this.OnlineBody(rows[1], items)
@@ -467,7 +467,7 @@ class ChiefActivity {
             this.testHistory := history
             this.testInput := input
             if (this.history = "")
-                this.LocalMessage("Команды .онллс, .онлсф, .онллв, .собеслс, .собессф, .собеслв, .мплс, .мпсф, .мплв")
+                this.LocalMessage("Команды .онллс, .онлсф, .онллв, .собеслс, .собессф, .собеслв, .мплс, .мпсф, .мплв, .таб ID")
         }
         widget := this.testHistory
         GuiControl, ChiefTest:, %widget%, % this.history
@@ -496,6 +496,12 @@ class ChiefActivity {
 
     ManualCommand(text) {
         text := Trim(text, " `t`r`n")
+        if (text = "")
+            return
+        if (RegExMatch(text, "i)^\.?таб\h+(\d{1,4})$", slot) && slot1 < 1004) {
+            this.ShowTabPlayer(slot1 + 0)
+            return
+        }
         if (!RegExMatch(text, "i)^\.?(онл|собес|мп)(лс|сф|лв)$", command)) {
             this.LocalMessage("Команда не найдена. Например, .онллс или .собеслс")
             return
@@ -512,6 +518,18 @@ class ChiefActivity {
         try this.Begin("manual", "manual-roster", "GET", "online-collector", "", detail)
         catch error
             this.LocalMessage("Сайт: не удалось отправить запрос.")
+    }
+
+    ShowTabPlayer(id) {
+        details := {slots: {}, read: 0}
+        roster := this.reader.Snapshot(false, details)
+        if (!IsObject(roster))
+            return this.LocalMessage("Игровой список Platinum недоступен.")
+        if (details.slots.HasKey(id))
+            status := details.slots[id]
+        else
+            status := "записи нет в списке клиента"
+        this.LocalMessage("Tab ID " id ": " status ". Прочитано ников: " details.read ".")
     }
 
     ManualResponse(status, body, pending) {
@@ -552,12 +570,13 @@ class ChiefActivity {
             return this.LocalMessage("Сайт: у " detail.department " нет назначенного шефа.")
 
         if (detail.kind = "онл") {
-            roster := this.reader.Snapshot()
+            details := {slots: {}, read: 0}
+            roster := this.reader.Snapshot(false, details)
             if (!IsObject(roster))
                 return this.LocalMessage("Игровой список Platinum недоступен.")
             id := this.reader.GetPlayerIdByName(roster, selected[3], player)
             if (id < 0)
-                return this.LocalMessage(selected[3] " вне сети (ID -1).")
+                return this.LocalMessage(selected[3] " не найден по нику (ID -1). Прочитано ников: " details.read ". Проверь .таб ID.")
             this.LocalMessage(selected[3] " в сети, ID " id ".")
             this.SendManualCredit(detail, selected, "player", this.OnlineItem(selected, player))
             return
@@ -627,7 +646,7 @@ return
 
 ; Read-only version of the player-pool lookup used by Police_Script_NewMenu.ahk.
 class PlatinumRoster {
-    Snapshot(countStaff := false) {
+    Snapshot(countStaff := false, details := "") {
         WinGet, pid, PID, GTA:SA:MP
         if (!pid) {
             Process, Exist, gta_sa.exe
@@ -670,8 +689,10 @@ class PlatinumRoster {
             result := {}
             if (countStaff)
                 count := this.PoliceColor(NumGet(colors, ownId * 4, "UInt")) ? 1 : 0
-            else
+            else {
                 this.Add(result, own, ownId)
+                this.TabEntry(details, ownId, own, true)
+            }
             Loop, 1004 {
                 id := A_Index - 1
                 entry := NumGet(slots, id * 4, "UInt")
@@ -681,21 +702,47 @@ class PlatinumRoster {
                     continue
                 npc := this.Number(process, entry + layout.npc)
                 length := this.Number(process, entry + layout.nameLength)
-                if (npc = "" || npc || length < 1 || length > 24)
+                if (npc != "" && npc) {
+                    this.TabEntry(details, id, "NPC")
                     continue
+                }
+                if (npc = "" || length < 1 || length > 24) {
+                    this.TabEntry(details, id, "данные игрока не прочитаны")
+                    continue
+                }
                 if (countStaff) {
                     count++
                     continue
                 }
-                address := length <= 15 ? entry + layout.name : this.Number(process, entry + layout.name)
-                nickname := this.CString(process, address, length + 1)
-                if (nickname != "")
+                nickname := this.PlayerName(process, entry + layout.name, length)
+                if (nickname != "") {
                     this.Add(result, nickname, id)
+                    this.TabEntry(details, id, nickname, true)
+                } else
+                    this.TabEntry(details, id, "ник не прочитан")
             }
             return this.Connected(process, game, layout) ? (countStaff ? count : result) : ""
         } finally {
             DllCall("CloseHandle", "Ptr", process)
         }
+    }
+
+    PlayerName(process, storage, length) {
+        ; std::string chooses inline or heap storage by capacity, even after shortening.
+        capacity := this.Number(process, storage + 20)
+        if (capacity = "" || capacity < length)
+            return ""
+        address := capacity <= 15 ? storage : this.Number(process, storage)
+        nickname := this.CString(process, address, length + 1)
+        return StrLen(nickname) = length ? nickname : ""
+    }
+
+    TabEntry(details, id, status, found := false) {
+        if (!IsObject(details))
+            return
+        details.slots[id] := status
+        if (found)
+            details.read++
     }
 
     PoliceColor(rgba) {
