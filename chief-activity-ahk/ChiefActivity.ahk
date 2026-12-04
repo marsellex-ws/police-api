@@ -429,8 +429,8 @@ class ChiefActivity {
             if (fields.Length() != 3 || !RegExMatch(fields[1], "^(LSPD|SFPD|LVPD)$")
                 || !RegExMatch(fields[2], "^\d{1,20}$"))
                 continue
-            player := this.reader.Player(roster, fields[3])
-            if (player.id < 0)
+            id := this.reader.GetPlayerIdByName(roster, fields[3], player)
+            if (id < 0)
                 continue
             items .= (items = "" ? "" : ",") this.OnlineItem(fields, player)
         }
@@ -516,13 +516,23 @@ class ChiefActivity {
 
     ManualResponse(status, body, pending) {
         if (status != 200) {
-            this.RequestFailure("manual", this.HttpFailure(status))
+            if (status = 409)
+                this.LocalMessage("Сайт: проверь назначение шефа, номер аккаунта и дату назначения.")
+            else if (status = 422)
+                this.LocalMessage("Сайт: запись не распознана.")
+            else
+                this.RequestFailure("manual", this.HttpFailure(status))
             return
         }
         if (pending.kind != "manual-roster") {
-            receipt := this.CreditStatus(body)
-            count := pending.kind = "manual-news" ? " Распознано: " this.ResponseNumber(body, "recognized") "." : ""
-            this.LocalMessage(receipt != "" ? "Сайт: " receipt count : "Сайт: нет подтверждения начисления.")
+            if (this.ResponseNumber(body, "credited") != 1
+                || !RegExMatch(body, Chr(34) "points" Chr(34) "\s*:\s*(\d+(?:\.\d+)?)", score)) {
+                this.LocalMessage("Сайт: нет подтверждения начисления.")
+                return
+            }
+            points := StrReplace(RegExReplace(score1, "\.0+$"), ".", ",")
+            replayed := RegExMatch(body, Chr(34) "replayed" Chr(34) "\s*:\s*true")
+            this.LocalMessage("Сайт: " (replayed ? "ранее начислено " : "начислено ") points " АШ.")
             return
         }
         detail := pending.detail
@@ -545,10 +555,11 @@ class ChiefActivity {
             roster := this.reader.Snapshot()
             if (!IsObject(roster))
                 return this.LocalMessage("Игровой список Platinum недоступен.")
-            player := this.reader.Player(roster, selected[3])
-            this.LocalMessage(selected[3] (player.id >= 0 ? " в сети, ID " player.id "." : " вне сети (ID -1)."))
-            items := player.id >= 0 ? this.OnlineItem(selected, player) : ""
-            this.Begin("manual", "manual-online", "POST", "online-collector", this.OnlineBody(rows[1], items), detail)
+            id := this.reader.GetPlayerIdByName(roster, selected[3], player)
+            if (id < 0)
+                return this.LocalMessage(selected[3] " вне сети (ID -1).")
+            this.LocalMessage(selected[3] " в сети, ID " id ".")
+            this.SendManualCredit(detail, selected, "player", this.OnlineItem(selected, player))
             return
         }
 
@@ -564,7 +575,21 @@ class ChiefActivity {
         if (record = "")
             return this.LocalMessage("Тестовая строка не прошла фильтр госновостей.")
         this.LocalMessage(line)
-        this.Begin("manual", "manual-news", "POST", "collector", "{" this.Quote("lines") ":[" record "]}", detail)
+        this.SendManualCredit(detail, selected, "news", record)
+    }
+
+    SendManualCredit(detail, selected, field, evidence) {
+        VarSetCapacity(guid, 16, 0)
+        VarSetCapacity(wide, 78, 0)
+        if (DllCall("ole32\CoCreateGuid", "Ptr", &guid, "Int") != 0
+            || !DllCall("ole32\StringFromGUID2", "Ptr", &guid, "Ptr", &wide, "Int", 39, "Int"))
+            return this.LocalMessage("Не удалось создать номер запроса.")
+        requestId := SubStr(StrGet(&wide, "UTF-16"), 2, 36)
+        payload := "{" this.Quote("requestId") ":" this.Quote(requestId) ","
+            . this.Quote("department") ":" this.Quote(selected[1]) ","
+            . this.Quote("account") ":" this.Quote(selected[2]) ","
+            . this.Quote(field) ":" evidence "}"
+        this.Begin("manual", "manual-credit", "POST", "manual-credit", payload, detail)
     }
 
     Report(text) {
@@ -677,9 +702,10 @@ class PlatinumRoster {
         return ((rgba >> 8) & 0xFFFFFF) = 0x0033FF
     }
 
-    Player(roster, nickname) {
+    GetPlayerIdByName(roster, nickname, ByRef player) {
         key := this.NormalizeName(nickname)
-        return roster.HasKey(key) ? roster[key] : {id: -1}
+        player := roster.HasKey(key) ? roster[key] : {id: -1}
+        return player.id
     }
 
     Add(roster, nickname, id) {
