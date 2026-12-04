@@ -41,6 +41,7 @@ class ChiefActivity {
         this.platinumEndpoint := false
         this.newsRetry := 0
         this.onlineRetry := 0
+        this.staffRetry := 0
         this.reader := new PlatinumRoster()
         this.timer := ObjBindMethod(this, "Tick")
         Menu, Tray, Tip, Сборщик АШ Platinum
@@ -67,11 +68,14 @@ class ChiefActivity {
             this.ReadChat()
             this.Poll("news")
             this.Poll("online")
+            this.Poll("staff")
             this.Poll("manual")
             if (this.invalidKey)
                 return
             if (!IsObject(this.news) && this.queue.Length() && A_TickCount >= this.newsRetry)
                 this.SendNews()
+            if (!IsObject(this.staff) && A_TickCount >= this.staffRetry)
+                this.SendStaffOnline()
             localHour := SubStr(A_NowUTC, 1, 10)
             if (!IsObject(this.online) && this.connectedLog && this.lastHour != localHour && A_TickCount >= this.onlineRetry)
                 this.Begin("online", "roster", "GET", "online-collector", "", {localHour: localHour})
@@ -79,6 +83,7 @@ class ChiefActivity {
             this.Report("Ошибка сборщика. Повтор через 20 секунд.")
             this.newsRetry := A_TickCount + 20000
             this.onlineRetry := A_TickCount + 20000
+            this.staffRetry := A_TickCount + 20000
         } finally {
             this.busy := false
         }
@@ -303,6 +308,9 @@ class ChiefActivity {
             this.queue.RemoveAt(1, pending.detail.count)
             this.SaveQueue()
             this.Report("Госновости обработаны. " this.CreditStatus(body))
+        } else if (pending.kind = "staff") {
+            this.staffRetry := pending.detail.next
+            this.Report("Сотрудников в сети: " pending.detail.count ". Сайт получил замер.")
         } else if (pending.kind = "roster") {
             this.CheckOnline(body, pending.detail.localHour)
         } else if (pending.kind = "online") {
@@ -335,7 +343,7 @@ class ChiefActivity {
             this.LocalMessage("Сайт: " reason ".")
         } else {
             this[channel "Retry"] := A_TickCount + 20000
-            activity := channel = "news" ? "Госновости" : "Онлайн"
+            activity := channel = "news" ? "Госновости" : channel = "staff" ? "Сотрудники в сети" : "Онлайн"
             this.Report(activity ": " reason ". Повтор через 20 секунд.")
         }
     }
@@ -364,6 +372,16 @@ class ChiefActivity {
         Loop, %count%
             items .= (A_Index = 1 ? "" : ",") this.queue[A_Index]
         this.Begin("news", "news", "POST", "collector", "{" this.Quote("lines") ":[" items "]}", {count: count})
+    }
+
+    SendStaffOnline() {
+        count := this.reader.Snapshot(true)
+        if (!RegExMatch(count, "^\d+$")) {
+            this.staffRetry := A_TickCount + 20000
+            return
+        }
+        payload := "{" this.Quote("count") ":" count "}"
+        this.Begin("staff", "staff", "POST", "staff-online", payload, {count: count, next: A_TickCount + 300000})
     }
 
     CheckOnline(payload, localHour) {
@@ -561,7 +579,7 @@ return
 
 ; Read-only version of the player-pool lookup used by Police_Script_NewMenu.ahk.
 class PlatinumRoster {
-    Snapshot() {
+    Snapshot(countStaff := false) {
         WinGet, pid, PID, GTA:SA:MP
         if (!pid) {
             Process, Exist, gta_sa.exe
@@ -598,27 +616,42 @@ class PlatinumRoster {
                 return ""
             if (!this.Bytes(process, pool + layout.remotePlayers, 4 * 1004, slots))
                 return ""
+            if (countStaff && !this.Bytes(process, base + layout.color, 4 * 1004, colors))
+                return ""
 
             result := {}
-            this.Add(result, own, ownId)
+            if (countStaff)
+                count := this.PoliceColor(NumGet(colors, ownId * 4, "UInt")) ? 1 : 0
+            else
+                this.Add(result, own, ownId)
             Loop, 1004 {
                 id := A_Index - 1
                 entry := NumGet(slots, id * 4, "UInt")
                 if (!entry || id = ownId)
                     continue
+                if (countStaff && !this.PoliceColor(NumGet(colors, id * 4, "UInt")))
+                    continue
                 npc := this.Number(process, entry + layout.npc)
                 length := this.Number(process, entry + layout.nameLength)
-                if (npc || length < 1 || length > 24)
+                if (npc = "" || npc || length < 1 || length > 24)
                     continue
+                if (countStaff) {
+                    count++
+                    continue
+                }
                 address := length <= 15 ? entry + layout.name : this.Number(process, entry + layout.name)
                 nickname := this.CString(process, address, length + 1)
                 if (nickname != "")
                     this.Add(result, nickname, id)
             }
-            return this.Connected(process, game, layout) ? result : ""
+            return this.Connected(process, game, layout) ? (countStaff ? count : result) : ""
         } finally {
             DllCall("CloseHandle", "Ptr", process)
         }
+    }
+
+    PoliceColor(rgba) {
+        return ((rgba >> 8) & 0xFFFFFF) = 0x0033FF
     }
 
     Player(roster, nickname) {
@@ -645,11 +678,11 @@ class PlatinumRoster {
 
     Layout(marker) {
         static layouts := {0xD8: {game: 0x21A0F8, username: 0x219A6F, pools: 0x3CD, playerPool: 0x18, localId: 4
-            , remotePlayers: 0x2E, nameLength: 0x1C, name: 0x0C, npc: 4, ip: 0x20, port: 0x225, connected: 14}
+            , remotePlayers: 0x2E, nameLength: 0x1C, name: 0x0C, npc: 4, ip: 0x20, port: 0x225, connected: 14, color: 0x216378}
             , 0xA8: {game: 0x21A100, username: 0x219A77, pools: 0x3C5, playerPool: 0x08, localId: 0
-            , remotePlayers: 0x26, nameLength: 0x24, name: 0x14, npc: 8, ip: 0x1C, port: 0x221, connected: 5}
+            , remotePlayers: 0x26, nameLength: 0x24, name: 0x14, npc: 8, ip: 0x1C, port: 0x221, connected: 5, color: 0x216378}
             , 0x78: {game: 0x2ACA24, username: 0x2AC187, pools: 0x3DE, playerPool: 0x08, localId: 0
-            , remotePlayers: 0x26, nameLength: 0x24, name: 0x14, npc: 4, ip: 0x30, port: 0x235, connected: 5}}
+            , remotePlayers: 0x26, nameLength: 0x24, name: 0x14, npc: 4, ip: 0x30, port: 0x235, connected: 5, color: 0x18F6C0}}
         return layouts.HasKey(marker) ? layouts[marker] : ""
     }
 
