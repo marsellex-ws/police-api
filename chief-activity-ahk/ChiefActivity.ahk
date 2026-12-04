@@ -47,6 +47,7 @@ class ChiefActivity {
         Menu, Tray, NoStandard
         Menu, Tray, Add, Статус, ChiefCollectorStatus
         Menu, Tray, Default, Статус
+        Menu, Tray, Add, Локальный чат АШ, ChiefCollectorOpenChat
         Menu, Tray, Add
         Menu, Tray, Add, Выход, ChiefCollectorExit
         this.Report("Ожидаю чатлог и подключение к Platinum.")
@@ -62,6 +63,7 @@ class ChiefActivity {
             this.ReadChat()
             this.Poll("news")
             this.Poll("online")
+            this.Poll("manual")
             if (this.invalidKey)
                 return
             if (!IsObject(this.news) && this.queue.Length() && A_TickCount >= this.newsRetry)
@@ -163,11 +165,19 @@ class ChiefActivity {
         } else if (RegExMatch(message, "i)^(Disconnected|Lost connection|Server closed the connection|Потеряно соединение|Сервер закрыл соединение|Отключ[её]н от сервера|Переподключение)")) {
             this.connectedLog := false
         }
-        if (!isNew || !this.connectedLog || StrLen(line) > 850
+        if (isNew && this.connectedLog) {
+            record := this.NewsRecord(line, message, parts1 parts2 parts3)
+            if (record != "")
+                this.queue.Push(record)
+        }
+    }
+
+    NewsRecord(line, message, clock) {
+        if (StrLen(line) > 850
             || !RegExMatch(message, "i)^\[Гос\.\h*Новости\h+Полиция\h+(Лос[\h–-]+Сантос|Сан[\h–-]+Фиерро|Лас[\h–-]+Вентурас)\h*\]\h*[^:\[\]]{2,64}:\h*\S"))
-            return
-        at := this.UtcFromMoscow(parts1 parts2 parts3)
-        this.queue.Push("{" this.Quote("line") ":" this.Quote(line) "," this.Quote("at") ":" this.Quote(at) "}")
+            return ""
+        at := this.UtcFromMoscow(clock)
+        return "{" this.Quote("line") ":" this.Quote(line) "," this.Quote("at") ":" this.Quote(at) "}"
     }
 
     UtcFromMoscow(clock) {
@@ -237,7 +247,7 @@ class ChiefActivity {
             completed := pending.request.WaitForResponse(0)
             status := pending.request.Status
             body := pending.request.ResponseText
-            if (status = 200 && !completed && pending.kind = "roster") {
+            if (status = 200 && !completed && (pending.kind = "roster" || pending.kind = "manual-roster")) {
                 expected := Trim(pending.request.GetResponseHeader("Content-Length"), " `t`r`n")
                 if (!RegExMatch(expected, "^\d+$") || (StrPut(body, "UTF-8") - 1) != (expected + 0))
                     status := 0
@@ -245,13 +255,20 @@ class ChiefActivity {
         } catch error {
             status := 0
         }
-        if (status = 200 && pending.kind != "roster" && !RegExMatch(body, "s)^\s*\{.*\}\s*$"))
+        if (status = 200 && pending.kind != "roster" && pending.kind != "manual-roster"
+            && !RegExMatch(body, "s)^\s*\{.*\}\s*$"))
             status := 0
         if (!status && !completed && A_TickCount < pending.expires)
             return
         if (!status && !completed)
             try pending.request.Abort()
         this.Delete(channel)
+        if (channel = "manual") {
+            try this.ManualResponse(status, body, pending)
+            catch error
+                this.LocalMessage("Сайт: ошибка проверки команды.")
+            return
+        }
         if (status = 401 || status = 403) {
             this.invalidKey := true
             this.Report("Ключ сборщика недействителен. Замените файл и перезапустите AHK.")
@@ -271,8 +288,13 @@ class ChiefActivity {
     }
 
     CreditStatus(body) {
-        needle := Chr(34) "credited" Chr(34) "\s*:\s*(\d+)"
-        return RegExMatch(body, needle, hit) ? "Начислений: " hit1 "." : ""
+        count := this.ResponseNumber(body, "credited")
+        return count != "" ? "Начислений: " count "." : ""
+    }
+
+    ResponseNumber(body, field) {
+        needle := Chr(34) field Chr(34) "\s*:\s*(\d+)"
+        return RegExMatch(body, needle, hit) ? hit1 : ""
     }
 
     SendNews() {
@@ -308,21 +330,139 @@ class ChiefActivity {
             player := this.reader.Player(roster, fields[3])
             if (player.id < 0)
                 continue
-            items .= (items = "" ? "" : ",") "{"
-                . this.Quote("department") ":" this.Quote(fields[1]) ","
-                . this.Quote("account") ":" this.Quote(fields[2]) ","
-                . this.Quote("nickname") ":" this.Quote(fields[3]) ","
-                . this.Quote("observedNickname") ":" this.Quote(player.nickname) ","
-                . this.Quote("id") ":" player.id "}"
+            items .= (items = "" ? "" : ",") this.OnlineItem(fields, player)
         }
         if (items = "") {
             this.lastHour := localHour
             this.Report("В почасовой проверке шефы вне сети.")
             return
         }
-        body := "{" this.Quote("source") ":" this.Quote("ahk-player-list") ","
-            . this.Quote("hour") ":" rows[1] "," this.Quote("players") ":[" items "]}"
+        body := this.OnlineBody(rows[1], items)
         this.Begin("online", "online", "POST", "online-collector", body, {localHour: localHour})
+    }
+
+    OnlineItem(fields, player) {
+        return "{" this.Quote("department") ":" this.Quote(fields[1]) ","
+            . this.Quote("account") ":" this.Quote(fields[2]) ","
+            . this.Quote("nickname") ":" this.Quote(fields[3]) ","
+            . this.Quote("observedNickname") ":" this.Quote(player.nickname) ","
+            . this.Quote("id") ":" player.id "}"
+    }
+
+    OnlineBody(hour, items) {
+        return "{" this.Quote("source") ":" this.Quote("ahk-player-list") ","
+            . this.Quote("hour") ":" hour "," this.Quote("players") ":[" items "]}"
+    }
+
+    ShowTestChat() {
+        if (!this.testChat) {
+            Gui, ChiefTest:New, +Hwndframe +MinimizeBox, Локальный чат АШ
+            Gui, ChiefTest:Font, s10, Segoe UI
+            Gui, ChiefTest:Add, Edit, r10 w575 ReadOnly -Wrap HScroll +Hwndhistory
+            Gui, ChiefTest:Add, Edit, w455 +Hwndinput
+            Gui, ChiefTest:Add, Button, x+8 yp w110 Default gChiefCollectorSubmit, Проверить
+            this.testChat := frame
+            this.testHistory := history
+            this.testInput := input
+            if (this.history = "")
+                this.LocalMessage("Команды .онллс, .онлсф, .онллв, .собеслс, .собессф, .собеслв, .мплс, .мпсф, .мплв")
+        }
+        widget := this.testHistory
+        GuiControl, ChiefTest:, %widget%, % this.history
+        Gui, ChiefTest:Show
+        widget := this.testInput
+        GuiControl, ChiefTest:Focus, %widget%
+    }
+
+    SubmitTestChat() {
+        widget := this.testInput
+        GuiControlGet, command, ChiefTest:, %widget%
+        GuiControl, ChiefTest:, %widget%,
+        this.ManualCommand(command)
+    }
+
+    LocalMessage(text) {
+        this.history := SubStr(this.history text "`r`n", -7500)
+        if (this.testHistory) {
+            widget := this.testHistory
+            GuiControl, ChiefTest:, %widget%, % this.history
+            SendMessage, 0xB1, -1, -1,, ahk_id %widget%
+            SendMessage, 0xB7, 0, 0,, ahk_id %widget%
+        }
+        this.Report(text)
+    }
+
+    ManualCommand(text) {
+        text := Trim(text, " `t`r`n")
+        if (!RegExMatch(text, "i)^\.?(онл|собес|мп)(лс|сф|лв)$", command)) {
+            this.LocalMessage("Команда не найдена. Например, .онллс или .собеслс")
+            return
+        }
+        if (this.invalidKey || IsObject(this.manual)) {
+            this.LocalMessage(this.invalidKey ? "Проверьте ключ сборщика." : "Дождитесь ответа на предыдущую команду.")
+            return
+        }
+        static departments := {"лс":"LSPD", "сф":"SFPD", "лв":"LVPD"}
+        StringLower, kind, command1
+        StringLower, suffix, command2
+        this.LocalMessage("> ." kind suffix)
+        detail := {kind: kind, department: departments[suffix]}
+        try this.Begin("manual", "manual-roster", "GET", "online-collector", "", detail)
+        catch error
+            this.LocalMessage("Сайт: не удалось отправить запрос.")
+    }
+
+    ManualResponse(status, body, pending) {
+        if (status != 200) {
+            this.LocalMessage("Сайт: проверка не подтверждена (" status ").")
+            return
+        }
+        if (pending.kind != "manual-roster") {
+            receipt := this.CreditStatus(body)
+            count := pending.kind = "manual-news" ? " Распознано: " this.ResponseNumber(body, "recognized") "." : ""
+            this.LocalMessage(receipt != "" ? "Сайт: " receipt count : "Сайт: нет подтверждения начисления.")
+            return
+        }
+        detail := pending.detail
+        rows := StrSplit(RTrim(body, "`r`n"), "`n", "`r")
+        if (!RegExMatch(rows[1], "^\d+$"))
+            return this.LocalMessage("Сайт: список шефов не получен.")
+
+        selected := ""
+        for index, row in rows {
+            if (index = 1)
+                continue
+            fields := StrSplit(row, "`t")
+            if (fields.Length() = 3 && fields[1] = detail.department && RegExMatch(fields[2], "^\d{1,20}$"))
+                selected := fields
+        }
+        if (!IsObject(selected))
+            return this.LocalMessage("Сайт: у " detail.department " нет назначенного шефа.")
+
+        if (detail.kind = "онл") {
+            roster := this.reader.Snapshot()
+            if (!IsObject(roster))
+                return this.LocalMessage("Игровой список Platinum недоступен.")
+            player := this.reader.Player(roster, selected[3])
+            this.LocalMessage(selected[3] (player.id >= 0 ? " в сети, ID " player.id "." : " вне сети (ID -1)."))
+            items := player.id >= 0 ? this.OnlineItem(selected, player) : ""
+            this.Begin("manual", "manual-online", "POST", "online-collector", this.OnlineBody(rows[1], items), detail)
+            return
+        }
+
+        static cities := {LSPD: "Лос Сантос", SFPD: "Сан Фиерро", LVPD: "Лас Вентурас"}
+        nowMoscow := A_NowUTC
+        EnvAdd, nowMoscow, 3, Hours
+        clock := SubStr(nowMoscow, 9, 6)
+        time := RegExReplace(clock, "^(..)(..)(..)$", "$1:$2:$3")
+        headline := detail.kind = "собес" ? "Собеседование началось. [ТЕСТ]" : "МП: проверка начисления. [ТЕСТ]"
+        message := "[Гос.Новости Полиция " cities[detail.department] "] " selected[3] ": " headline
+        line := "[" time "] " message
+        record := this.NewsRecord(line, message, clock)
+        if (record = "")
+            return this.LocalMessage("Тестовая строка не прошла фильтр госновостей.")
+        this.LocalMessage(line)
+        this.Begin("manual", "manual-news", "POST", "collector", "{" this.Quote("lines") ":[" record "]}", detail)
     }
 
     Report(text) {
@@ -334,6 +474,20 @@ class ChiefActivity {
 
 ChiefCollectorStatus:
     MsgBox, 64, Сборщик АШ Platinum, % collector.status
+return
+
+^+F10::
+ChiefCollectorOpenChat:
+    collector.ShowTestChat()
+return
+
+ChiefCollectorSubmit:
+    collector.SubmitTestChat()
+return
+
+ChiefTestGuiClose:
+ChiefTestGuiEscape:
+    Gui, ChiefTest:Hide
 return
 
 ChiefCollectorExit:
