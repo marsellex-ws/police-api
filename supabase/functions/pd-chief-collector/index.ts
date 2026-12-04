@@ -1,3 +1,4 @@
+import { collectChiefManual } from '../../../chief-manual.js';
 import { collectChiefNews } from '../../../chief-log.js';
 import { collectChiefOnline } from '../../../chief-online.js';
 import { collectStaffOnline } from '../../../staff-online.js';
@@ -60,7 +61,8 @@ const handlers = new Map([
   ['POST collector',collectChiefNews],
   ['GET online-collector',collectChiefOnline],
   ['POST online-collector',collectChiefOnline],
-  ['POST staff-online',collectStaffOnline]
+  ['POST staff-online',collectStaffOnline],
+  ['POST manual-credit',collectChiefManual]
 ]);
 
 Deno.serve(async request => {

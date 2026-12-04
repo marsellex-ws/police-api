@@ -1,3 +1,4 @@
+import {collectChiefManual} from './chief-manual.js';
 import {collectChiefOnline} from './chief-online.js';
 import {collectStaffOnline} from './staff-online.js';
 import {dispatchChiefVk,saveChiefVk} from './chief-vk.js';
@@ -126,6 +127,9 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   }
   if(req.method==='POST'&&path==='/api/portal/chiefs/staff-online'){
     await collectStaffOnline({req,res,rpc,bodyJson,send,HttpError});return true;
+  }
+  if(req.method==='POST'&&path==='/api/portal/chiefs/manual-credit'){
+    await collectChiefManual({req,res,rpc,bodyJson,send,HttpError});return true;
   }
   if(await handleBonusRequest({req,res,url,identity,rpc,supabase,bodyJson,send,HttpError,storageUpload}))return true;
   if(await handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}))return true;
