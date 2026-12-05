@@ -1,7 +1,9 @@
 const root='/api/portal/battle-pass/';
-const writeActions=new Set(['submit','reroll','premium','claim','open','choose','review']);
+const writeActions=new Set(['submit','reroll','premium','claim','open','choose','review','create-task']);
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const numberId=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
+const taskArt=new Set(['patrol','detention','assignment']);
+const taskDifficulty=new Set(['Лёгкое','Среднее','Сложное']);
 const errors={
   PT400:'Проверьте данные операции',PT403:'Нет прав на эту операцию',
   PT404:'Запись не найдена',PT409:'Действие больше недоступно. Обновите данные пропуска.',
@@ -19,9 +21,23 @@ export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,H
     send(res,200,result);
     return true;
   }
-  if(action==='review'&&!user.is_admin)throw new HttpError(403,'Недостаточно прав');
-  const input=await bodyJson(req,4500);
+  if((action==='review'||action==='create-task')&&!user.is_admin)throw new HttpError(403,'Недостаточно прав');
+  const input=await bodyJson(req,action==='create-task'?10000:4500);
   if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpError(400,'Проверьте данные операции');
+  if(action==='create-task'){
+    const title=typeof input.title==='string'?input.title.trim():'';
+    const details=typeof input.details==='string'?input.details.trim():'';
+    const {art,difficulty,mode,xp,request}=input;
+    if(!title||title.length>120||!details||details.length>1200||!taskArt.has(art)||
+      !taskDifficulty.has(difficulty)||!['daily','reserve'].includes(mode)||
+      !Number.isInteger(xp)||xp<1||xp>10000||typeof request!=='string'||!uuid.test(request))
+      throw new HttpError(400,'Проверьте название, описание, сложность и XP задания');
+    const result=await rpc('pd_battle_pass_create_task',{p_login:user.login,
+      p_data:{title,details,art,difficulty,mode,xp,request}},{errors:{...errors,PT409:'Нет активного сезона'}});
+    res.setHeader('Cache-Control','no-store, private');
+    send(res,201,result);
+    return true;
+  }
   let data;
   if(action==='review'){
     if(!uuid.test(input.id)||!['approved','rejected'].includes(input.choice)||typeof input.revision!=='string'||
