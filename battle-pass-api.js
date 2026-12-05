@@ -11,8 +11,14 @@ const errors={
 export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,HttpError}){
   if(!url.pathname.startsWith(root))return false;
   const action=url.pathname.slice(root.length);
-  if(req.method!=='POST'||!writeActions.has(action))throw new HttpError(404,'Действие не найдено');
+  if(req.method!=='POST'||!(writeActions.has(action)||action==='heartbeat'))throw new HttpError(404,'Действие не найдено');
   const user=await identity(req);
+  if(action==='heartbeat'){
+    const result=await rpc('pd_battle_pass_heartbeat',{p_login:user.login});
+    res.setHeader('Cache-Control','no-store, private');
+    send(res,200,result);
+    return true;
+  }
   if(action==='review'&&!user.is_admin)throw new HttpError(403,'Недостаточно прав');
   const input=await bodyJson(req,4500);
   if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpError(400,'Проверьте данные операции');
