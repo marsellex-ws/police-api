@@ -8,6 +8,7 @@ import {handleBonusRequest} from './bonus-api.js';
 // Police Department portal / staff administration. All mutations require an authenticated admin/developer.
 import { createHash, randomBytes } from 'node:crypto';
 import sharp from 'sharp';
+import { handleBattlePass } from './battle-pass-api.js';
 import { handleQuestsRequest } from './quests-api.js';
 import { cleanHandbookHtml, handbookSlug, handbookBodyLimit } from './handbook-html.js';
 
@@ -132,6 +133,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     await collectChiefManual({req,res,rpc,bodyJson,send,HttpError});return true;
   }
   if(await handleBonusRequest({req,res,url,identity,rpc,supabase,bodyJson,send,HttpError,storageUpload}))return true;
+  if(await handleBattlePass({req,res,url,identity,rpc,bodyJson,send,HttpError}))return true;
   if(await handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}))return true;
   const profilePath='/api/portal/profile/';
   if(path.startsWith(profilePath)&&['POST','PUT'].includes(req.method)){
