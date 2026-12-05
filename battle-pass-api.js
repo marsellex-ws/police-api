@@ -4,7 +4,8 @@ const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const numberId=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 const errors={
   PT400:'Проверьте данные операции',PT403:'Нет прав на эту операцию',
-  PT404:'Запись не найдена',PT409:'Действие больше недоступно. Обновите данные пропуска.'
+  PT404:'Запись не найдена',PT409:'Действие больше недоступно. Обновите данные пропуска.',
+  PT422:'Своё задание проверяет другой администратор'
 };
 
 export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,HttpError}){
