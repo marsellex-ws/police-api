@@ -239,23 +239,25 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (req.method === 'POST' && url.pathname === '/api/auth/register') {
         limitLogin(req);
         const input=await bodyJson(req,2048);
-        const login=String(input.login||'').trim().toLowerCase();
-        const nickname=textField(input.nickname,24,{mandatory:true});
-        const password=input.password;
-        const department=input.department;
-        const bankAccount=String(input.bank_account||'').trim();
+        const login=typeof input.login==='string'?input.login.trim().toLowerCase():'';
+        const nickname=typeof input.nickname==='string'?input.nickname.trim():'';
+        const {password,department}=input;
+        const bankAccount=typeof input.bank_account==='string'?input.bank_account.trim():'';
+        const accountNumber=typeof input.account_number==='string'?input.account_number.trim():'';
+        const vkUrl=typeof input.vk_url==='string'?input.vk_url.trim():input.vk_url??'';
+        if (!/^[1-9][0-9]{0,15}$/.test(accountNumber))
+          throw new HttpError(400,'Укажите номер игрового аккаунта цифрами');
+        if (typeof vkUrl!=='string'||(vkUrl&&!/^https:\/\/vk\.ru\/id[1-9][0-9]{0,19}$/.test(vkUrl)))
+          throw new HttpError(400,'Укажите VK в формате https://vk.ru/id123456');
         if (!LOGIN_RE.test(login) || !/^[A-Za-z0-9_]{3,24}$/.test(nickname) ||
-            typeof password!=='string' || password.length<8 || password.length>72 ||
-            !DEPARTMENTS.has(department) || !/^[0-9]{1,20}$/.test(bankAccount)) {
-          throw new HttpError(400,'Invalid account details');
-        }
-        const result=await rpc('ws_profile_register',{
-          p_nickname:nickname,p_login:login,p_password:password,p_department:department,p_bank_account:bankAccount
-        });
-        if (!result || Number(result.ok)!==1) throw new HttpError(409,'Account cannot be created');
-        // The WS registration RPC creates a session; revoke this unused token.
-        if (result.session_token) await rpc('ws_profile_logout',{p_session_token:result.session_token});
-        return send(res,201,{ok:true});
+            typeof password!=='string' || password.length<8 || Buffer.byteLength(password)>72 || password.includes('\0') ||
+            !DEPARTMENTS.has(department) || !/^[0-9]{1,20}$/.test(bankAccount))
+          throw new HttpError(400,'Проверьте логин, ник, пароль, департамент и банковский счёт');
+        const result=await rpc('pd_registration_submit',{
+          p_login:login,p_nickname:nickname,p_password:password,p_department:department,
+          p_bank_account:bankAccount,p_account_number:accountNumber,p_vk_url:vkUrl
+        },{errors:{PT400:'Проверьте данные регистрации',PT409:'Для этих данных уже есть заявка или аккаунт'}});
+        return send(res,201,result);
       }
       if (req.method === 'POST' && url.pathname === '/api/auth/login') {
         limitLogin(req);
