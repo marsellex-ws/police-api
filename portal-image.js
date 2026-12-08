@@ -1,7 +1,9 @@
 import {randomBytes} from 'node:crypto';
 import sharp from 'sharp';
 
-export async function uploadPortalImage({bodyJson,req,HttpError,storageUpload,folder,size}) {
+export async function uploadPortalImage({
+  bodyJson,req,HttpError,storageUpload,folder,size,bucket='pd-portal-pictures',format='webp'
+}) {
   const {base64} = await bodyJson(req,2_850_000);
   if (typeof base64 !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64))
     throw new HttpError(400,'Не удалось прочитать файл');
@@ -10,15 +12,19 @@ export async function uploadPortalImage({bodyJson,req,HttpError,storageUpload,fo
   let picture;
   try {
     const source = sharp(bytes,{limitInputPixels:16_000_000});
-    const {format} = await source.metadata();
-    if (!['jpeg','png','webp'].includes(format)) throw Error('Unsupported format');
-    picture = await source.rotate().resize({...size,fit:'inside',withoutEnlargement:true})
-      .webp({quality:82}).toBuffer();
+    const {format:inputFormat} = await source.metadata();
+    if (!['jpeg','png','webp'].includes(inputFormat)) throw Error('Unsupported format');
+    const resized = source.rotate().resize({...size,fit:'inside',withoutEnlargement:true});
+    picture = await (format === 'jpeg'
+      ? resized.flatten({background:'#19304a'}).jpeg({quality:82})
+      : resized.webp({quality:82})).toBuffer();
   } catch {
     throw new HttpError(400,'Выберите исправный файл PNG, JPG или WebP');
   }
+  const path = folder+'/'+randomBytes(16).toString('hex')+'.'+(format === 'jpeg' ? 'jpg' : 'webp');
   try {
-    return await storageUpload(folder+'/'+randomBytes(16).toString('hex')+'.webp',picture,'image/webp','pd-portal-pictures');
+    const url = await storageUpload(path,picture,'image/'+format,bucket);
+    return {path,url};
   } catch {
     throw new HttpError(502,'Хранилище не приняло картинку. Повторите загрузку.');
   }
