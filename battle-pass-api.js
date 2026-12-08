@@ -1,6 +1,7 @@
 const root='/api/portal/battle-pass/';
 const writeActions=new Set(['submit','reroll','premium','claim','open','choose','review']);
-const catalogActions=new Set(['create-task','update-task','delete-task']);
+const catalogActions=new Set(['create-task','update-task','delete-task','toggle-task']);
+const adminActions=new Set(['task-window','adjust-xp']);
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const numberId=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 const taskArt=new Set(['patrol','detention','assignment']);
@@ -8,13 +9,28 @@ const taskDifficulty=new Set(['Лёгкое','Среднее','Сложное'])
 const errors={
   PT400:'Проверьте данные операции',PT403:'Нет прав на эту операцию',
   PT404:'Запись не найдена',PT409:'Действие больше недоступно. Обновите данные пропуска.',
-  PT422:'Своё задание проверяет другой администратор'
+  PT422:'Своё задание проверяет другой администратор',PT423:'Приём заданий закрыт'
 };
+
+function readWindow(input,startKey,endKey,HttpError){
+  const window={};
+  for(const key of [startKey,endKey]){
+    if(!Object.hasOwn(input,key))continue;
+    const value=input[key];
+    if(value!==null&&(typeof value!=='string'||value.length>30||!Number.isFinite(Date.parse(value))||
+      new Date(value).toISOString()!==value))
+      throw new HttpError(400,'Проверьте даты и время');
+    window[key]=value;
+  }
+  if(window[startKey]&&window[endKey]&&window[startKey]>=window[endKey])
+    throw new HttpError(400,'Окончание должно быть позже начала');
+  return window;
+}
 
 export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,HttpError}){
   if(!url.pathname.startsWith(root))return false;
   const action=url.pathname.slice(root.length);
-  if(req.method!=='POST'||!(writeActions.has(action)||catalogActions.has(action)||action==='heartbeat'))throw new HttpError(404,'Действие не найдено');
+  if(req.method!=='POST'||!(writeActions.has(action)||catalogActions.has(action)||adminActions.has(action)||action==='heartbeat'))throw new HttpError(404,'Действие не найдено');
   const user=await identity(req);
   if(action==='heartbeat'){
     const result=await rpc('pd_battle_pass_heartbeat',{p_login:user.login});
@@ -22,22 +38,47 @@ export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,H
     send(res,200,result);
     return true;
   }
-  if((action==='review'||catalogActions.has(action))&&!user.is_admin)throw new HttpError(403,'Недостаточно прав');
+  if((action==='review'||catalogActions.has(action)||adminActions.has(action))&&!user.is_admin)throw new HttpError(403,'Недостаточно прав');
   const input=await bodyJson(req,catalogActions.has(action)?10000:4500);
   if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpError(400,'Проверьте данные операции');
+  if(adminActions.has(action)){
+    let data;
+    if(action==='task-window'){
+      if(!numberId(input.season)||!numberId(input.revision))throw new HttpError(400,'Выберите сезон');
+      data={season:input.season,revision:input.revision,...readWindow(input,'starts_at','ends_at',HttpError)};
+    }else{
+      const login=typeof input.login==='string'?input.login.trim().toLowerCase():'';
+      const {delta,request}=input;
+      if(!/^[a-z0-9_.-]{3,32}$/.test(login)||!Number.isInteger(delta)||!delta||Math.abs(delta)>100000||
+        typeof request!=='string'||!uuid.test(request))
+        throw new HttpError(400,'Укажите логин и изменение XP от −100 000 до +100 000');
+      data={login,delta,request};
+    }
+    const result=await rpc('pd_battle_pass_admin_control',{p_login:user.login,p_action:action,p_data:data},{errors:{
+      ...errors,...(action==='adjust-xp'?{PT404:'Пользователь не найден',PT422:'Итоговый XP должен быть не ниже нуля'}:{}),
+      PT409:action==='task-window'?'Период уже изменился. Обновите список.':'Нет активного сезона или операция уже выполнена'
+    }});
+    res.setHeader('Cache-Control','no-store, private');
+    send(res,200,result);
+    return true;
+  }
   if(catalogActions.has(action)){
-    const {id,revision,art,difficulty,mode,xp,request}=input;
+    const {id,revision,art,difficulty,mode,xp,request,enabled}=input;
     const creating=action==='create-task';
     if(!creating&&(!numberId(id)||!numberId(revision)))
       throw new HttpError(400,'Выберите задание из списка');
     const data={id,revision};
-    if(action!=='delete-task'){
+    if(action==='toggle-task'){
+      if(typeof enabled!=='boolean')throw new HttpError(400,'Укажите состояние задания');
+      data.enabled=enabled;
+    }
+    if(creating||action==='update-task'){
       const title=typeof input.title==='string'?input.title.trim():'';
       const details=typeof input.details==='string'?input.details.trim():'';
       if(!title||title.length>120||!details||details.length>1200||!taskArt.has(art)||
         !taskDifficulty.has(difficulty)||!Number.isInteger(xp)||xp<1||xp>10000)
         throw new HttpError(400,'Проверьте название, описание, сложность и XP задания');
-      Object.assign(data,{title,details,art,difficulty,xp});
+      Object.assign(data,{title,details,art,difficulty,xp},readWindow(input,'active_from','active_until',HttpError));
     }
     if(creating){
       if(!['daily','reserve'].includes(mode)||typeof request!=='string'||!uuid.test(request))
@@ -53,7 +94,7 @@ export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,H
   }
   let data;
   if(action==='review'){
-    if(!uuid.test(input.id)||!['approved','rejected'].includes(input.choice)||typeof input.revision!=='string'||
+    if(typeof input.id!=='string'||!uuid.test(input.id)||!['approved','rejected','withdrawn'].includes(input.choice)||typeof input.revision!=='string'||
       input.revision.length>40||!Number.isFinite(Date.parse(input.revision)))throw new HttpError(400,'Выберите заявку и решение');
     const note=typeof input.note==='string'?input.note.trim().slice(0,500):'';
     if(input.choice==='rejected'&&!note)throw new HttpError(400,'Укажите причину отклонения');
