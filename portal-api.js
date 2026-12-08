@@ -117,6 +117,22 @@ function sumAo(rows,from,to){
 export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bodyJson,send,HttpError,tokenFrom,limitLogin,storageUpload,theftLeaderboard,forumAvatar,fetchImpl }){
   const path=url.pathname;
   if(!path.startsWith('/api/portal/'))return false;
+  if (req.method === 'POST' && path === '/api/portal/admin/registrations/review') {
+    const user=await identity(req);
+    if (!user.is_admin) throw new HttpError(403,'Недостаточно прав');
+    const {id,decision}=await bodyJson(req,512);
+    if (typeof id!=='string'||!UUID.test(id)||
+        !['approved','rejected'].includes(decision))
+      throw new HttpError(400,'Выберите заявку и решение');
+    const result=await rpc('pd_registration_review',{p_actor:user.login,p_id:id,p_decision:decision},{
+      errors:{PT403:'Недостаточно прав',PT404:'Заявка не найдена',PT409:'По заявке уже принято решение',
+        PT422:'Логин или игровой ник уже занят'}
+    });
+    res.setHeader('Cache-Control','no-store, private');
+    send(res,200,result);
+    return true;
+  }
+
   if(req.method==='POST'&&path==='/api/portal/internal/chief-vk'){
     await dispatchChiefVk({req,res,rpc,send,HttpError,fetchImpl});return true;
   }
