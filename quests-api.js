@@ -4,7 +4,7 @@ import { handleFrozenPoints } from './frozen-points-api.js';
    Direct browser access to Supabase tables is revoked. */
 const DEPTS = new Set(['LSPD','SFPD','LVPD']);
 const TRACKS = new Set(['senior','leader','blacklist']);
-const UUID = /^[0-9a-f-]{36}$/i;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const CODE = /^[a-z0-9_\-]{2,80}$/i;
 const COLS = 'id,department,nickname,account_number,track,balance,warnings,proof,note,updated_at';
 const ITEM = 'id,title,audience,points_min,points_max,calc_type,requirements,daily_limit,weekly_limit,active,sort_order';
@@ -97,6 +97,20 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
      p_amount:amount,p_reason:textField(b.description,500),p_actor:u.login},{errors:WORKSPACE_ERRORS});
    return returnJSON(200,{item:result});
  }
+ if(req.method==='POST'&&path==='/api/portal/quests/exchange'){
+   if(!manage&&level!=='leader')throw new HttpError(403,'Недостаточно прав');
+   const b=await bodyJson(req,3500);
+   if(!['leader','senior'].includes(b.track)||(!manage&&b.track!=='senior'))throw new HttpError(403,'Недостаточно прав');
+   const date=b.event_date,before=num(b.before_points,0,1000000000),amount=num(b.amount,-1000000,1000000);
+   const description=textField(b.description,500);
+   if(!UUID.test(b.id)||!UUID.test(b.member_id)||typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
+      !Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||
+      b.before_points===''||b.before_points==null||before===null||!amount||before+amount<0||!description)
+     throw new HttpError(400,'Проверьте участника, дату, баллы и операцию');
+   const result=await rpc('pd_record_quest_exchange',{p_id:b.id,p_member:b.member_id,p_track:b.track,p_date:date,
+     p_before:before,p_amount:amount,p_description:description,p_actor:u.login},{errors:WORKSPACE_ERRORS});
+   return returnJSON(201,{item:result});
+ }
  const thawMatch=/^\/api\/portal\/quests\/exchange\/(\d{1,18})\/thaw-marker$/.exec(path);
  if(req.method==='POST'&&thawMatch){
    if(!manage&&level!=='leader')throw new HttpError(403,'Недостаточно прав');
@@ -188,18 +202,32 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    if(member.track==='blacklist'&&b.remove_from_blacklist===true){
      record.blacklist_removed_at=record.updated_at;
    }else{
+     if(member.track==='senior'&&Object.hasOwn(b,'nickname')){
+       const nickname=textField(b.nickname,80);
+       if(!/^[\p{L}\p{N}_.\- ]{3,80}$/u.test(nickname))throw new HttpError(400,'Неверный ник');
+       record.display_nickname=nickname===member.nickname?null:nickname;
+     }
      for(const [field,limit] of Object.entries({account_number:30,warnings:180,note:500,proof:300,reprimands:180})){
        if(Object.hasOwn(b,field))record[field]=textField(b[field],limit);
      }
    }
-   const updated=await supabase('PATCH',`pd_quest_members?${qstr({id:`eq.${id}`,select:COLS})}`,record,{prefer:'return=representation'});
+   const updated=await supabase('PATCH',`pd_quest_members?${qstr({id:`eq.${id}`,select:COLS})}`,record,{prefer:'return=representation',conflictMessage:'Этот ник уже есть в департаменте'});
    return returnJSON(200,{item:updated?.[0]});
  }
  if(req.method==='POST'&&path==='/api/portal/quests/adjust'){
-   const b=await bodyJson(req,1100),d=textField(b.department,8),t=textField(b.track,10),nick=textField(b.nickname,80),delta=num(b.amount,-100000,100000);
+   const b=await bodyJson(req,1600);
+   let d=textField(b.department,8),t=textField(b.track,10),nick=textField(b.nickname,80);
+   if(Object.hasOwn(b,'member_id')){
+     if(!UUID.test(b.member_id))throw new HttpError(400,'Выберите участника');
+     const [member]=await supabase('GET',`pd_quest_members?${qstr({select:'department,track,nickname',id:`eq.${b.member_id}`,limit:'1'})}`);
+     if(!member)throw new HttpError(404,'Участник не найден');
+     ({department:d,track:t,nickname:nick}=member);
+   }
    if(!DEPT_OK(d)||!TRACKS.has(t)||t==='blacklist'||!canEdit(d,t))throw new HttpError(403,'Нельзя менять баланс');
-   if(delta===null||delta===0||!nick||!textField(b.reason,500))throw new HttpError(400,'Укажите изменение и причину');
-   const result=await rpc('pd_quest_adjust_balance',{p_department:d,p_track:t,p_nickname:nick,p_amount:delta,p_reviewer:u.login,p_reason:textField(b.reason,500)});
+   const delta=num(b.amount,-100000,100000),reason=textField(b.reason,500);
+   if(!delta||!nick||(t!=='senior'&&!reason))throw new HttpError(400,t==='senior'?'Укажите изменение баллов':'Укажите изменение и причину');
+   const result=await rpc('pd_quest_adjust_balance',{p_department:d,p_track:t,p_nickname:nick,p_amount:delta,
+     p_reviewer:u.login,p_reason:reason||'Ручная корректировка баллов'});
    return returnJSON(200,{item:result});
  }
  const tableMatch=/^\/api\/portal\/quests\/(catalog|rewards)\/([a-z0-9_-]{2,80})$/i.exec(path);
