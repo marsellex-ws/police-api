@@ -42,17 +42,25 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinde
     else if (path === 'pd_access') response = [{ department: 'LSPD', role: 'editor' }];
     else if (path === 'pd_punishments' && options.method === 'POST') {
       const item = { ...body, id: UID, version: 1 };
-      records.push(item);response = [item];
-    } else if (path === 'pd_punishments' && options.method === 'PATCH') {
-      const item = records.find(x => x.id === u.searchParams.get('id').slice(3) && x.version === +u.searchParams.get('version').slice(3));
-      if (item) { Object.assign(item, body, { version: item.version + 1 }); response = [{ ...item }]; }
-      else response = [];
+      assert.equal(item.created_role,role);
+      records.push(item);
+      const {created_role, ...published} = item;
+      response = [published];
+    } else if (path === 'rpc/pd_punishment_update') {
+      const item = records.find(x => x.id === body.p_id);
+      assert.equal(body.p_actor,'tester');
+      if (!item || item.status !== 'active' || item.version !== body.p_version) {
+        code=409; response={code:'PT409'};
+      } else {
+        Object.assign(item, body.p_patch, { version: item.version + 1 });
+        response={...item};
+      }
     } else if (path === 'pd_punishments') {
       const id = u.searchParams.get('id')?.slice(3);
       const dep = u.searchParams.get('department')?.slice(3);
       response = records.filter(x => (!id || x.id === id) && (!dep || x.department === dep));
     } else { code=404; response = { message: 'not found' }; }
-    return { ok: code < 400, status: code, text: async () => JSON.stringify(response) };
+    return { ok: code < 400, status: code, text: async () => JSON.stringify(response), json: async () => response };
   };
   return request;
 }
@@ -87,7 +95,7 @@ test('login, permission checks, create, list, pay, conflict',async()=>withApp(as
   const [forbidden]=await api(base,'/api/punishments','POST',{...record,department:'LVPD'},TOKEN);
   assert.equal(forbidden,403);
   const [createStatus,created]=await api(base,'/api/punishments','POST',record,TOKEN);
-  assert.equal(createStatus,201);assert.equal(created.item.version,1);
+  assert.equal(createStatus,201);assert.equal(created.item.version,1);assert.ok(!('created_role' in created.item));
   const [readStatus,listed]=await api(base,'/api/punishments?department=LSPD');
   assert.equal(readStatus,200);assert.equal(listed.count,1);
   const [paidStatus,paid]=await api(base,`/api/punishments/${UID}`,'PATCH',{action:'pay',expected_version:1},TOKEN);

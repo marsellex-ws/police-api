@@ -203,13 +203,6 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
     if (entry.count > 10) throw new HttpError(429, 'Too many login attempts');
   }
 
-  async function getRecord(id) {
-    const q = new URLSearchParams({ select: PUBLIC_COLUMNS, id: `eq.${id}`, limit: '1' });
-    const records = await supabase('GET', `pd_punishments?${q.toString()}`);
-    if (!records.length) throw new HttpError(404, 'Punishment not found');
-    return records[0];
-  }
-
   function send(res, status, data) {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(data));
@@ -378,7 +371,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
         const department = textField(input.department, 4, { mandatory: true });
         if (!DEPARTMENTS.has(department)) throw new HttpError(400, 'Invalid department');
         if (!canEdit(user, department)) throw new HttpError(403, 'Not permitted for this department');
-        const record = { ...validateFields(input, true), issued_by: user.login, department, status: 'active', created_by: user.login, updated_by: user.login };
+        const record = { ...validateFields(input, true), issued_by: user.login, department, status: 'active', created_by: user.login, created_role: user.role, updated_by: user.login };
         const results = await supabase('POST', 'pd_punishments?select=' + encodeURIComponent(PUBLIC_COLUMNS), record, { prefer: 'return=representation' });
         if (!results?.[0]) throw new HttpError(502, 'Could not create punishment');
         return send(res, 201, { ok: true, item: results[0] });
@@ -390,12 +383,10 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
         if (!UUID_RE.test(id)) throw new HttpError(400, 'Invalid record ID');
         const user = await identity(req);
         const input = await bodyJson(req);
-        const old = await getRecord(id);
-        if (!canEdit(user, old.department)) throw new HttpError(403, 'Not permitted for this department');
-        if (old.status !== 'active') throw new HttpError(409, 'Only active punishments can be modified');
         const action = input.action;
         const version = Number(input.expected_version);
-        if (!Number.isSafeInteger(version) || version < 1 || version !== old.version) throw new HttpError(409, 'Record changed; refresh and retry');
+        if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647)
+          throw new HttpError(409, 'Record changed; refresh and retry');
         let patch;
         if (action === 'update') {
           patch = validateFields(input, false);
@@ -412,11 +403,13 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
         } else {
           throw new HttpError(400, 'Invalid action');
         }
-        patch.updated_by = user.login;
-        const query = new URLSearchParams({ select: PUBLIC_COLUMNS, id: `eq.${id}`, department: `eq.${old.department}`, status: 'eq.active', version: `eq.${version}` });
-        const results = await supabase('PATCH', `pd_punishments?${query.toString()}`, patch, { prefer: 'return=representation' });
-        if (!results?.[0]) throw new HttpError(409, 'Record changed; refresh and retry');
-        return send(res, 200, { ok: true, item: results[0] });
+        const item = await rpc('pd_punishment_update', {
+          p_id: id, p_actor: user.login, p_version: version, p_patch: patch
+        }, { errors: {
+          PT403: 'Недостаточно прав', PT404: 'Запись не найдена',
+          PT409: 'Закрытая или устаревшая запись'
+        } });
+        return send(res, 200, { ok: true, item });
       }
 
       throw new HttpError(404, 'Not found');
