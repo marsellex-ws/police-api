@@ -7,7 +7,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinderGuide, saveLeadership, saveBinder, binderRow, uploadImage, saveNews, saveNewsAsset, savePersonnel, siteVersion, profileRequest, lockedSlots, saveActivity} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinderGuide, saveLeadership, saveBinder, binderRow, uploadImage, saveNews, saveNewsAsset, savePersonnel, siteVersion, profileRequest, saveAvatar, lockedSlots, saveActivity} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -38,7 +38,7 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinde
     else if (path === 'pd_site_versions' && siteVersion) response = siteVersion(u,options.method,body);
     else if (path === 'pd_personnel_files' && savePersonnel) response = savePersonnel(u, options, body);
     else if (path === 'pd_news_posts' && saveNews) response = saveNews(u, options, body);
-    else if (path === 'ws_profiles') response = [];
+    else if (path === 'ws_profiles') response = options.method === 'PATCH' && saveAvatar ? saveAvatar(u,body) : [];
     else if (path === 'pd_access') response = [{ department: 'LSPD', role: 'editor' }];
     else if (path === 'pd_punishments' && options.method === 'POST') {
       const item = { ...body, id: UID, version: 1 };
@@ -535,6 +535,44 @@ test('self settings bind changes to the authenticated login and keep generated p
     assert.equal((await api(base,root+'range','POST',{id:UID,prizes:[UID]},TOKEN))[0],200);
     assert.deepEqual(calls.at(-1).body.prizes,['Тестовый приз']);
     assert.equal(calls.at(-1).body.login,'tester');
+  },{},database);
+});
+
+test('signed-in users can upload only their own profile avatar', async () => {
+  const endpoint='/api/portal/profile/avatar';
+  const picture=await sharp({create:{width:1024,height:768,channels:4,background:'#22334488'}}).png().toBuffer();
+  let uploadedPath;
+  let writes=0;
+  const database=fakeDatabase({
+    role:null,
+    uploadImage:async (url,options)=>{
+      assert.match(url.pathname,/^\/storage\/v1\/object\/ws-avatars\/profile-avatars\/[a-f0-9]{32}\.jpg$/);
+      assert.equal(options.headers['Content-Type'],'image/jpeg');
+      const {format,width,height}=await sharp(options.body).metadata();
+      assert.deepEqual({format,width,height},{format:'jpeg',width:512,height:384});
+      uploadedPath=url.pathname.split('/ws-avatars/')[1];
+      return {ok:true,status:200};
+    },
+    saveAvatar:(url,body)=>{
+      writes++;
+      assert.equal(url.searchParams.get('login'),'eq.tester');
+      assert.deepEqual(body,{
+        avatar_path:uploadedPath,
+        avatar_url:'https://example.supabase.co/storage/v1/object/public/ws-avatars/'+uploadedPath
+      });
+      return [{avatar_url:body.avatar_url}];
+    }
+  });
+  await withApp(async base=>{
+    const body={login:'victim',base64:picture.toString('base64')};
+    assert.equal((await api(base,endpoint,'POST',body))[0],401);
+    assert.equal((await api(base,endpoint,'POST',{base64:'YWJj'},TOKEN))[0],400);
+    assert.equal(uploadedPath,undefined);
+    assert.equal(writes,0);
+    const [status,result]=await api(base,endpoint,'POST',body,TOKEN);
+    assert.equal(status,200);
+    assert.match(result.avatar_url,/\/ws-avatars\/profile-avatars\/[a-f0-9]{32}\.jpg$/);
+    assert.equal(writes,1);
   },{},database);
 });
 

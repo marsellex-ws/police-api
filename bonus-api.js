@@ -85,7 +85,8 @@ export async function handleBonusRequest({req,res,url,identity,rpc,supabase,body
       {errors:{PT409:'Скретч уже открыт сегодня или ещё настраивается'}});
   }
   if (action === 'image') {
-    result = await uploadPortalImage({req,bodyJson,HttpError,storageUpload,folder:'prizes',size:{width:1200,height:1200}});
+    const image = await uploadPortalImage({req,bodyJson,HttpError,storageUpload,folder:'prizes',size:{width:1200,height:1200}});
+    result = image.url;
   }
   if (action === 'prize') {
     const prize = await bodyJson(req,8500);

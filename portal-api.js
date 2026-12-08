@@ -161,12 +161,24 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
 
     if(action==='cover'){
       const cover_url=req.method==='POST'
-        ? await uploadPortalImage({req,bodyJson,HttpError,storageUpload,folder:'profile',size:{width:1800,height:1200}})
+        ? (await uploadPortalImage({req,bodyJson,HttpError,storageUpload,folder:'profile',size:{width:1800,height:1200}})).url
         : homepageUrl((await bodyJson(req,2500)).cover_url,1500,HttpError);
       await supabase('POST','pd_portal_user_links?on_conflict=login',
         {login:user.login,cover_url,updated_by:user.login,updated_at:new Date().toISOString()},
         {prefer:'resolution=merge-duplicates,return=minimal'});
       send(res,200,{ok:true,cover_url});return true;
+    }
+
+    if(req.method==='POST'&&action==='avatar'){
+      const image=await uploadPortalImage({
+        req,bodyJson,HttpError,storageUpload,folder:'profile-avatars',size:{width:512,height:512},
+        bucket:'ws-avatars',format:'jpeg'
+      });
+      const filters=new URLSearchParams({login:'eq.'+user.login,select:'avatar_url'});
+      const [profile]=await supabase('PATCH','ws_profiles?'+filters,
+        {avatar_url:image.url,avatar_path:image.path},{prefer:'return=representation'});
+      if(!profile)throw new HttpError(404,'Профиль не найден');
+      send(res,200,{ok:true,avatar_url:profile.avatar_url});return true;
     }
 
     if(req.method==='PUT'&&action==='vk'){
