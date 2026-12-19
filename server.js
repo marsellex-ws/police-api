@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 const LOGIN_RE = /^[a-z0-9_.-]{3,32}$/;
 const SITE_ORIGINS = ['https://police-department.ru', 'https://www.police-department.ru'];
 const DEFAULT_ORIGINS = ['https://marsellex.ru', 'https://www.marsellex.ru'];
-const PUBLIC_COLUMNS = 'id,department,nickname,account_number,punishment_type,article,reason,evidence_url,issued_by,redemption_type,redemption_proof_url,redemption_proof_label,status,issued_at,paid_at,paid_by,created_at,updated_at,version';
+const PUBLIC_COLUMNS = 'id,department,nickname,account_number,punishment_type,article,reason,evidence_url,report_url,issued_by,redemption_type,redemption_proof_url,redemption_proof_label,status,issued_at,paid_at,paid_by,created_at,updated_at,version';
 const DEPARTMENTS = new Set(['LSPD', 'SFPD', 'LVPD']);
 const DEPARTMENT_ROLES = new Set(['leader','senior']);
 const SPECIAL_UNIT_ROLES = new Set(['swat_commander','fbi_hrt_director']);
@@ -18,7 +18,7 @@ const GLOBAL_ROLES = new Set(['developer','admin','minister',...SPECIAL_UNIT_ROL
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REDEMPTION_TYPES = new Set(['none', 'payment', 'duty', 'conversation', 'demotion', 'other']);
 const SEARCH_RE = /^[\p{L}\p{N}_.\- ]{1,100}$/u;
-const EDITABLE = ['nickname','account_number','punishment_type','article','reason','evidence_url','redemption_type','redemption_proof_url','redemption_proof_label'];
+const EDITABLE = ['nickname','account_number','punishment_type','article','reason','evidence_url','report_url','redemption_type','redemption_proof_url','redemption_proof_label'];
 const PUNISHMENT_TYPES = new Set(['Выговор','Наряд','Понижение','Беседа']);
 
 class HttpError extends Error {
@@ -106,7 +106,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
 
   function validateFields(input, create) {
     const out = {};
-    const maxLengths = { nickname: 100, account_number: 64, punishment_type: 120, article: 100, reason: 2000, evidence_url: 2000, issued_by: 100, redemption_type: 32, redemption_proof_url: 2000, redemption_proof_label: 100 };
+    const maxLengths = { nickname: 100, account_number: 64, punishment_type: 120, article: 100, reason: 2000, evidence_url: 2000, report_url: 2000, issued_by: 100, redemption_type: 32, redemption_proof_url: 2000, redemption_proof_label: 100 };
     for (const key of EDITABLE) {
       if (!create && !Object.hasOwn(input, key)) continue;
       const mandatory = ['nickname','account_number','punishment_type'].includes(key);
@@ -116,7 +116,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (key === 'redemption_proof_label' && out[key] === '') out[key] = null;
     }
     if (Object.hasOwn(out, 'punishment_type') && !PUNISHMENT_TYPES.has(out.punishment_type)) throw new HttpError(400, 'Invalid punishment type');
-    for (const field of ['evidence_url', 'redemption_proof_url']) {
+    for (const field of ['evidence_url', 'report_url', 'redemption_proof_url']) {
       if (!out[field]) continue;
       let value;
       try { value = new URL(out[field]); } catch { throw new HttpError(400, 'Link must be an HTTPS URL'); }

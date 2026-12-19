@@ -104,6 +104,31 @@ test('login, permission checks, create, list, pay, conflict',async()=>withApp(as
   const [conflict]=await api(base,`/api/punishments/${UID}`,'PATCH',{action:'pay',expected_version:1},TOKEN);
   assert.equal(conflict,409);
 }));
+test('punishment reports are optional and can be added, read, and cleared',async()=>withApp(async base=>{
+  const path = '/api/punishments';
+  const record = {department:'LSPD',nickname:'Player_Name',account_number:'1234',punishment_type:'Выговор'};
+  const [invalid] = await api(base,path,'POST',{...record,report_url:'http://example.org/report'},TOKEN);
+  assert.equal(invalid,400);
+  const [created,punishment] = await api(base,path,'POST',record,TOKEN);
+  assert.equal(created,201);
+  assert.equal(punishment.item.report_url,null);
+
+  const reportUrl = 'https://example.org/report';
+  const recordPath = path+'/'+punishment.item.id;
+  const [updated,withReport] = await api(base,recordPath,'PATCH',
+    {action:'update',expected_version:1,report_url:reportUrl},TOKEN);
+  assert.equal(updated,200);
+  assert.equal(withReport.item.report_url,reportUrl);
+
+  const [listed,registry] = await api(base,path);
+  assert.equal(listed,200);
+  assert.equal(registry.items[0].report_url,reportUrl);
+
+  const [cleared,withoutReport] = await api(base,recordPath,'PATCH',
+    {action:'update',expected_version:2,report_url:null},TOKEN);
+  assert.equal(cleared,200);
+  assert.equal(withoutReport.item.report_url,null);
+}));
 test('reject cross-site writes',async()=>withApp(async base=>{
   const r = await fetch(base+'/api/auth/login',{method:'POST',headers:{Origin:'https://attacker.example','Content-Type':'application/json'},body:JSON.stringify({login:'x',password:'y'})});
   assert.equal(r.status,403);
